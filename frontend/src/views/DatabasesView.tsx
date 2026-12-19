@@ -17,6 +17,7 @@ import {
   PageToolbar,
   StatusDot,
   ViewportCard,
+  useConfirmDialog,
 } from '../components/UiPrimitives'
 
 const READ_ONLY_SQL_HEADS = new Set(['SELECT', 'SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN', 'PRAGMA'])
@@ -162,6 +163,7 @@ function nativeVersionsFor(engine: string): string[] {
 export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, err?: boolean) => void; role?: 'admin' | 'viewer' }) {
   const isViewer = role === 'viewer'
   const { t } = useI18n()
+  const { confirm, confirmDialog } = useConfirmDialog()
   const cachedServers = getCached<DBServer[]>('/api/v1/databases/servers')
 
   const [tab, setTab] = useHashTab<'postgresql' | 'mysql' | 'mariadb' | 'redis' | 'sqlite'>('postgresql', [
@@ -185,7 +187,12 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
   const [extPort, setExtPort] = useState(5432)
   const [extUser, setExtUser] = useState('postgres')
   const [extPass, setExtPass] = useState('')
+  const [dbPurgeData, setDbPurgeData] = useState(false)
   const [dbSubmitting, setDbSubmitting] = useState(false)
+
+  useEffect(() => {
+    setDbPurgeData(false)
+  }, [installModal, deployMode, externalMode])
   const [dropDbTarget, setDropDbTarget] = useState<{ serverId: string; dbName: string } | null>(null)
   const [delServer, setDelServer] = useState<DBServer | null>(null)
 
@@ -937,44 +944,87 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
               <Label className="block text-[11px] text-[var(--text-muted)] mb-1">{t('密码', 'Password')}</Label>
               <Input type="password" className="mono h-8 w-full" value={extPass} onChange={(e) => setExtPass(e.target.value)} placeholder={t('留空自动生成强密码', 'Leave empty to auto-generate')} />
             </div>
+            {!externalMode && deployMode === 'container' && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1 text-[11px]">
+                <HeroCheckbox
+                  checked={dbPurgeData}
+                  onChange={setDbPurgeData}
+                  label={t('部署前清空同端口旧容器数据卷 ({vol})', 'Purge existing container volume ({vol}) before deploy', {
+                    vol: `panel-${tab}-${extPort}-data`,
+                  })}
+                />
+                <div className="text-amber-700 dark:text-amber-400 pl-6 leading-relaxed">
+                  {t(
+                    '如曾安装同端口数据库导致密码或版本不兼容，勾选此项可彻底清空旧数据。',
+                    'Enable this to wipe stale data if a previous instance on the same port causes password or version errors.',
+                  )}
+                </div>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <Button size="sm" variant="outline" onPress={() => setInstallModal(false)}>
                 {t('取消')}
               </Button>
               <Button
                 size="sm"
-                variant="primary"
+                variant={!externalMode && deployMode === 'container' && dbPurgeData ? 'danger' : 'primary'}
                 isDisabled={dbSubmitting || (!externalMode && deployMode === 'native' && !hostEnv?.native_ready)}
                 onPress={async () => {
-                  setDbSubmitting(true)
-                  try {
-                    await api('/api/v1/databases/engine/install', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        engine: tab,
-                        version: dbVersion || activeVersions[0] || '',
-                        deploy_mode: externalMode ? 'external' : deployMode,
-                        bind_addr: bindAddr,
-                        external: externalMode,
-                        host: externalMode ? extHost : bindAddr,
-                        port: extPort,
-                        admin_user: extUser,
-                        password: extPass,
-                      }),
-                    })
-                    toast(
-                      externalMode
-                        ? t('外部数据库实例已登记', 'External instance registered')
-                        : t('已提交安装 {eng} {ver} 任务', 'Install task started for {eng} {ver}', { eng: tab, ver: dbVersion || activeVersions[0] || '' }),
-                    )
-                    setInstallModal(false)
-                    load()
-                  } finally {
-                    setDbSubmitting(false)
+                  const shouldPurge = !externalMode && deployMode === 'container' && dbPurgeData
+                  const doInstall = async () => {
+                    setDbSubmitting(true)
+                    try {
+                      await api('/api/v1/databases/engine/install', {
+                        method: 'POST',
+                        confirm: shouldPurge,
+                        body: JSON.stringify({
+                          engine: tab,
+                          version: dbVersion || activeVersions[0] || '',
+                          deploy_mode: externalMode ? 'external' : deployMode,
+                          bind_addr: bindAddr,
+                          external: externalMode,
+                          host: externalMode ? extHost : bindAddr,
+                          port: extPort,
+                          admin_user: extUser,
+                          password: extPass,
+                          purge_data: shouldPurge,
+                        }),
+                      })
+                      toast(
+                        externalMode
+                          ? t('外部数据库实例已登记', 'External instance registered')
+                          : t('已提交安装 {eng} {ver} 任务', 'Install task started for {eng} {ver}', { eng: tab, ver: dbVersion || activeVersions[0] || '' }),
+                      )
+                      setInstallModal(false)
+                      setDbPurgeData(false)
+                      load()
+                    } finally {
+                      setDbSubmitting(false)
+                    }
                   }
+                  if (shouldPurge) {
+                    const volName = `panel-${tab}-${extPort}-data`
+                    confirm({
+                      title: t('确认清空数据库数据卷并重装', 'Purge Volume & Reinstall DB'),
+                      message: t(
+                        '将在部署前永久删除数据卷 {vol} 及其中的所有数据库文件（不可恢复）。',
+                        'This will permanently remove volume {vol} and all database files inside it.',
+                        { vol: volName },
+                      ),
+                      danger: true,
+                      confirmText: t('确认清空并安装', 'Purge & Install'),
+                      onConfirm: doInstall,
+                    })
+                    return
+                  }
+                  await doInstall()
                 }}
               >
-                {dbSubmitting ? t('提交中...', 'Submitting...') : t('确认')}
+                {dbSubmitting
+                  ? t('提交中...', 'Submitting...')
+                  : !externalMode && deployMode === 'container' && dbPurgeData
+                    ? t('清空数据并安装', 'Purge & Install')
+                    : t('确认')}
               </Button>
             </div>
           </div>
@@ -1558,6 +1608,7 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
           setDbList(updated || [])
         }}
       />
+      {confirmDialog}
     </PageShell>
   )
 }

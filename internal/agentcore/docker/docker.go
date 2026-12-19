@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -87,6 +88,7 @@ type ContainerCreateSpec struct {
 	CapAdd          []string          `json:"cap_add"`
 	Devices         []string          `json:"devices"`
 	GPUs            string            `json:"gpus"`
+	PurgeMounts     []string          `json:"purge_mounts,omitempty"`
 }
 
 type ContainerSummary struct {
@@ -109,7 +111,107 @@ type InspectInfo struct {
 var (
 	ErrContainerNotFound = errors.New("container not found")
 	reContainerRef       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+	reVolumeName         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 )
+
+func validateSafeDockerPurgeDir(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", errors.New("path is required")
+	}
+	if strings.ContainsAny(p, " \t\r\n;|&$`<>\"'\\") {
+		return "", fmt.Errorf("path contains unsafe characters: %s", p)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("path traversal is not allowed: %s", p)
+		}
+	}
+	cleaned := path.Clean(p)
+	if !strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("path must be absolute: %s", p)
+	}
+	switch cleaned {
+	case "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var", "/var/lib", "/var/run", "/opt/panel", "/var/lib/panel", "/media", "/mnt", "/srv", "/data":
+		return "", fmt.Errorf("refusing system or broad root directory for purge: %s", cleaned)
+	}
+	return cleaned, nil
+}
+
+func removeDockerDirEntries(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to purge symlink: %s", dir)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("refusing to purge non-directory: %s", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return fmt.Errorf("remove %s: %w", filepath.Join(dir, entry.Name()), err)
+		}
+	}
+	return nil
+}
+
+func purgeDockerDirContents(rawDir string) error {
+	cleanDir, err := validateSafeDockerPurgeDir(rawDir)
+	if err != nil {
+		return err
+	}
+	return removeDockerDirEntries(cleanDir)
+}
+
+func validatePurgeMounts(spec ContainerCreateSpec) (bindDirs []string, volumes []string, err error) {
+	if len(spec.PurgeMounts) == 0 {
+		return nil, nil, nil
+	}
+	seen := make(map[string]bool, len(spec.PurgeMounts))
+	for _, raw := range spec.PurgeMounts {
+		src := strings.TrimSpace(raw)
+		if src == "" || seen[src] {
+			continue
+		}
+		seen[src] = true
+		var matched *MountSpec
+		for i := range spec.Mounts {
+			ms := &spec.Mounts[i]
+			mSrc := strings.TrimSpace(ms.Source)
+			if mSrc == src || (strings.HasPrefix(src, "/") && strings.HasPrefix(mSrc, "/") && path.Clean(mSrc) == path.Clean(src)) {
+				matched = ms
+				break
+			}
+		}
+		if matched == nil {
+			return nil, nil, fmt.Errorf("purge mount %q does not match any configured mount", src)
+		}
+		if matched.ReadOnly {
+			return nil, nil, fmt.Errorf("refusing to purge read-only mount %q", src)
+		}
+		if strings.HasPrefix(src, "/") || strings.EqualFold(matched.Type, "bind") {
+			cleanDir, cerr := validateSafeDockerPurgeDir(src)
+			if cerr != nil {
+				return nil, nil, fmt.Errorf("purge mount %q: %w", src, cerr)
+			}
+			bindDirs = append(bindDirs, cleanDir)
+		} else if reVolumeName.MatchString(src) {
+			volumes = append(volumes, src)
+		} else {
+			return nil, nil, fmt.Errorf("invalid purge mount/volume name %q", src)
+		}
+	}
+	return bindDirs, volumes, nil
+}
 
 func ValidateContainerRef(id string) (string, error) {
 	s := strings.TrimSpace(id)
@@ -803,12 +905,40 @@ func (m *Manager) RecreateContainer(id string, spec ContainerCreateSpec) (string
 	if _, _, err := buildContainerArgs(spec, "run"); err != nil {
 		return "", err
 	}
+	purgeBinds, purgeVols, err := validatePurgeMounts(spec)
+	if err != nil {
+		return "", err
+	}
 	if spec.ForcePull {
 		m.LoginMatchingRegistry(spec.Image)
 		if out, err := exec.Command("docker", "pull", spec.Image).CombinedOutput(); err != nil {
 			return "", fmt.Errorf("docker pull: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		spec.ForcePull = false
+	}
+
+	if len(purgeBinds) > 0 || len(purgeVols) > 0 {
+		if err := m.RemoveContainer(old.ID, true, false); err != nil {
+			return "", fmt.Errorf("remove original container before purge failed: %w", err)
+		}
+		for _, d := range purgeBinds {
+			if err := purgeDockerDirContents(d); err != nil {
+				return "", fmt.Errorf("purge bind dir %s: %w", d, err)
+			}
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return "", fmt.Errorf("recreate bind dir %s: %w", d, err)
+			}
+		}
+		for _, v := range purgeVols {
+			if out, err := exec.Command("docker", "volume", "rm", "-f", v).CombinedOutput(); err != nil {
+				return "", fmt.Errorf("remove volume %s: %s (%w)", v, strings.TrimSpace(string(out)), err)
+			}
+		}
+		newID, err := m.createContainerWithState(spec, old.Running)
+		if err != nil {
+			return "", fmt.Errorf("recreate failed after purging data: %w", err)
+		}
+		return newID, nil
 	}
 
 	if old.AutoRemove {
@@ -1151,12 +1281,20 @@ func (m *Manager) WriteDaemonMirrorsOpt(mirrors []string, reload bool) (bool, er
 
 // SaveAndRunStack writes docker-compose.yml and decrypted .env (0600) and runs action.
 func (m *Manager) SaveAndRunStack(name, yamlText, envText, action string) (string, error) {
+	return m.SaveAndRunStackWithOptions(name, yamlText, envText, action, false)
+}
+
+func (m *Manager) SaveAndRunStackWithOptions(name, yamlText, envText, action string, purgeData bool) (string, error) {
 	var b strings.Builder
-	err := m.SaveAndRunStackStream(name, yamlText, envText, action, func(s string) { b.WriteString(s) })
+	err := m.SaveAndRunStackStreamWithOptions(name, yamlText, envText, action, purgeData, func(s string) { b.WriteString(s) })
 	return b.String(), err
 }
 
 func (m *Manager) SaveAndRunStackStream(name, yamlText, envText, action string, logf func(string)) error {
+	return m.SaveAndRunStackStreamWithOptions(name, yamlText, envText, action, false, logf)
+}
+
+func (m *Manager) SaveAndRunStackStreamWithOptions(name, yamlText, envText, action string, purgeData bool, logf func(string)) error {
 	if logf == nil {
 		logf = func(string) {}
 	}
@@ -1165,6 +1303,28 @@ func (m *Manager) SaveAndRunStackStream(name, yamlText, envText, action string, 
 		return errors.New("invalid stack name")
 	}
 	workDir := filepath.Join(m.st.DataDir, "stacks", cleanName)
+	if action == "up" && purgeData {
+		composeFile := filepath.Join(workDir, "docker-compose.yml")
+		if _, statErr := os.Stat(composeFile); statErr == nil && m.Available() {
+			logf("Purging stack volumes and containers (docker compose down -v)...\n")
+			if derr := tasks.RunCmdStream("docker", []string{"compose", "-f", composeFile, "down", "-v", "--remove-orphans"}, logf); derr != nil {
+				logf(fmt.Sprintf("Warning: compose down -v returned error (continuing): %v\n", derr))
+			}
+		}
+		if entries, rerr := os.ReadDir(workDir); rerr == nil {
+			for _, entry := range entries {
+				en := entry.Name()
+				if en == "docker-compose.yml" || en == ".env" {
+					continue
+				}
+				target := filepath.Join(workDir, en)
+				if err := os.RemoveAll(target); err != nil {
+					return fmt.Errorf("purge stack entry %s: %w", target, err)
+				}
+				logf(fmt.Sprintf("Removed stack data entry: %s\n", en))
+			}
+		}
+	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return err
 	}

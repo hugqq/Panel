@@ -961,6 +961,7 @@ func (s *Server) Router(withUI bool) http.Handler {
 	reg("POST /api/v1/settings/migration/export", s.handleExportMigration)
 	reg("POST /api/v1/settings/migration/import", s.handleImportMigration)
 	reg("GET /api/v1/system/version", s.handleSystemVersion)
+	reg("GET /api/v1/system/update/status", s.handleSystemUpdateStatus)
 	reg("POST /api/v1/system/update", s.handleSystemUpdate)
 	reg("POST /api/v1/system/update/upload", s.handleSystemUpdateUpload)
 	reg("POST /api/v1/system/uninstall", s.handleSystemUninstall)

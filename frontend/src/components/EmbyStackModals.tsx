@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { api, copyText, fmtBytes } from '../lib/api'
 import { useI18n } from '../lib/i18n'
-import { HeroCheckbox, HeroSwitch, Modal, StatusDot } from './UiPrimitives'
+import { HeroCheckbox, HeroSwitch, Modal, StatusDot, useConfirmDialog } from './UiPrimitives'
 
 export interface EmbyLocalMount {
   host_path: string
@@ -197,9 +197,23 @@ export function EmbyDetailModal({
       <div className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Chip size="sm" variant="soft" color={emby.running ? 'success' : 'warning'} className="mono gap-1.5">
-              <StatusDot ok={emby.running} warn={!emby.running} />
-              <span>{emby.running ? t('运行中', 'Running') : t('已停止', 'Stopped')}</span>
+            <Chip
+              size="sm"
+              variant="soft"
+              color={emby.container_state === 'restarting' ? 'warning' : emby.running ? 'success' : 'warning'}
+              className="mono gap-1.5"
+            >
+              <StatusDot
+                ok={emby.running && emby.container_state !== 'restarting'}
+                warn={!emby.running || emby.container_state === 'restarting'}
+              />
+              <span>
+                {emby.container_state === 'restarting'
+                  ? t('重启中', 'Restarting')
+                  : emby.running
+                    ? t('运行中', 'Running')
+                    : t('已停止', 'Stopped')}
+              </span>
             </Chip>
             <a
               href={webUrl}
@@ -380,9 +394,23 @@ export function QMSDetailModal({
       <div className="space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Chip size="sm" variant="soft" color={qms.running ? 'success' : 'warning'} className="mono gap-1.5">
-              <StatusDot ok={qms.running} warn={!qms.running} />
-              <span>{qms.running ? t('运行中', 'Running') : t('已停止', 'Stopped')}</span>
+            <Chip
+              size="sm"
+              variant="soft"
+              color={qms.container_state === 'restarting' ? 'warning' : qms.running ? 'success' : 'warning'}
+              className="mono gap-1.5"
+            >
+              <StatusDot
+                ok={qms.running && qms.container_state !== 'restarting'}
+                warn={!qms.running || qms.container_state === 'restarting'}
+              />
+              <span>
+                {qms.container_state === 'restarting'
+                  ? t('重启中', 'Restarting')
+                  : qms.running
+                    ? t('运行中', 'Running')
+                    : t('已停止', 'Stopped')}
+              </span>
             </Chip>
             <a
               href={webUrl}
@@ -532,6 +560,7 @@ export function EmbyInstallModal({
   toast: (m: string, err?: boolean) => void
 }) {
   const { t } = useI18n()
+  const { confirm, confirmDialog } = useConfirmDialog()
   const [name, setName] = useState('emby')
   const [image, setImage] = useState(defaults.embyImage)
   const [port, setPort] = useState('8096')
@@ -541,10 +570,14 @@ export function EmbyInstallModal({
   const [localMounts, setLocalMounts] = useState<EmbyLocalMount[]>([])
   const [tz, setTZ] = useState('Asia/Shanghai')
   const [hwTranscode, setHwTranscode] = useState(false)
+  const [purgeData, setPurgeData] = useState(false)
+  const [purgeMedia, setPurgeMedia] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setPurgeData(false)
+    setPurgeMedia(false)
     if (emby?.installed) {
       setName(emby.container_name || 'emby')
       setImage(emby.image || defaults.embyImage)
@@ -570,12 +603,12 @@ export function EmbyInstallModal({
 
   if (!open) return null
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const doSubmit = async () => {
     setSubmitting(true)
     try {
       await api('/api/v1/tools/emby/install', {
         method: 'POST',
+        confirm: purgeData || purgeMedia,
         body: JSON.stringify({
           container_name: name.trim() || 'emby',
           image: image.trim() || defaults.embyImage,
@@ -586,6 +619,8 @@ export function EmbyInstallModal({
           local_mounts: normalizeMountsForSubmit(localMounts),
           tz: tz.trim() || 'Asia/Shanghai',
           enable_hw_transcode: hwTranscode,
+          purge_data: purgeData,
+          purge_media: purgeMedia,
         }),
       })
       onClose()
@@ -596,7 +631,30 @@ export function EmbyInstallModal({
     }
   }
 
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (purgeData || purgeMedia) {
+      const dirs: string[] = []
+      if (purgeData) dirs.push(configDir.trim() || '/opt/emby-115/emby/config')
+      if (purgeMedia) dirs.push(mediaDir.trim() || '/opt/emby-115/media')
+      confirm({
+        title: t('确认清空数据并重装 Emby', 'Purge Data & Reinstall Emby'),
+        message: t(
+          '将在部署前永久删除以下目录中的所有数据文件（含隐藏文件，不可恢复）：{dirs}',
+          'This will permanently delete all files inside: {dirs}',
+          { dirs: dirs.join('、') },
+        ),
+        danger: true,
+        confirmText: t('确认清空并部署', 'Purge & Deploy'),
+        onConfirm: doSubmit,
+      })
+      return
+    }
+    await doSubmit()
+  }
+
   return (
+    <>
     <Modal title={emby?.installed ? t('重配 Emby Server 容器', 'Reconfigure Emby Server') : t('部署 Emby Server', 'Deploy Emby Server')} onClose={onClose} widthClass="max-w-lg">
       <form onSubmit={submit} className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -656,16 +714,41 @@ export function EmbyInstallModal({
           </p>
         )}
 
+        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-[11px]">
+          <p className="text-amber-700 dark:text-amber-400 leading-relaxed">
+            {t(
+              '如需全新重装，可勾选清空对应映射目录。自定义本地挂载目录不会被删除。',
+              'Check below to wipe mapped directories before reinstalling. Custom local mount directories are never deleted.',
+            )}
+          </p>
+          <HeroCheckbox
+            checked={purgeData}
+            onChange={setPurgeData}
+            label={t('部署前清空配置目录 ({dir}) 下的所有数据文件', 'Purge all files in config dir ({dir})', {
+              dir: configDir.trim() || '/opt/emby-115/emby/config',
+            })}
+          />
+          <HeroCheckbox
+            checked={purgeMedia}
+            onChange={setPurgeMedia}
+            label={t('同时清空共享媒体 / STRM 目录 ({dir})（与 QMediaSync 共用，请谨慎）', 'Also purge shared media dir ({dir}) (shared!)', {
+              dir: mediaDir.trim() || '/opt/emby-115/media',
+            })}
+          />
+        </div>
+
         <div className="flex justify-end gap-2 pt-2">
           <Button size="sm" variant="outline" onPress={onClose}>
             {t('取消', 'Cancel')}
           </Button>
-          <Button size="sm" variant="primary" type="submit" isDisabled={submitting}>
-            {t('确认部署', 'Deploy')}
+          <Button size="sm" variant={purgeData || purgeMedia ? 'danger' : 'primary'} type="submit" isDisabled={submitting}>
+            {purgeData || purgeMedia ? t('清空数据并重装', 'Purge & Reinstall') : t('确认部署', 'Deploy')}
           </Button>
         </div>
       </form>
     </Modal>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -685,6 +768,7 @@ export function QMSInstallModal({
   toast: (m: string, err?: boolean) => void
 }) {
   const { t } = useI18n()
+  const { confirm, confirmDialog } = useConfirmDialog()
   const [name, setName] = useState('qmediasync')
   const [image, setImage] = useState(defaults.qmsImage)
   const [webPort, setWebPort] = useState('12333')
@@ -693,10 +777,14 @@ export function QMSInstallModal({
   const [configDir, setConfigDir] = useState('/opt/emby-115/qmediasync/config')
   const [mediaDir, setMediaDir] = useState('/opt/emby-115/media')
   const [tz, setTZ] = useState('Asia/Shanghai')
+  const [purgeData, setPurgeData] = useState(false)
+  const [purgeMedia, setPurgeMedia] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setPurgeData(false)
+    setPurgeMedia(false)
     if (qms?.installed) {
       setName(qms.container_name || 'qmediasync')
       setImage(qms.image || defaults.qmsImage)
@@ -720,12 +808,12 @@ export function QMSInstallModal({
 
   if (!open) return null
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const doSubmit = async () => {
     setSubmitting(true)
     try {
       await api('/api/v1/tools/qmediasync/install', {
         method: 'POST',
+        confirm: purgeData || purgeMedia,
         body: JSON.stringify({
           container_name: name.trim() || 'qmediasync',
           image: image.trim() || defaults.qmsImage,
@@ -735,6 +823,8 @@ export function QMSInstallModal({
           config_dir: configDir.trim() || '/opt/emby-115/qmediasync/config',
           media_dir: mediaDir.trim() || '/opt/emby-115/media',
           tz: tz.trim() || 'Asia/Shanghai',
+          purge_data: purgeData,
+          purge_media: purgeMedia,
         }),
       })
       onClose()
@@ -745,7 +835,30 @@ export function QMSInstallModal({
     }
   }
 
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (purgeData || purgeMedia) {
+      const dirs: string[] = []
+      if (purgeData) dirs.push(configDir.trim() || '/opt/emby-115/qmediasync/config')
+      if (purgeMedia) dirs.push(mediaDir.trim() || '/opt/emby-115/media')
+      confirm({
+        title: t('确认清空数据并重装 QMediaSync', 'Purge Data & Reinstall QMediaSync'),
+        message: t(
+          '将在部署前永久删除以下目录中的所有数据文件（含隐藏文件，不可恢复）：{dirs}',
+          'This will permanently delete all files inside: {dirs}',
+          { dirs: dirs.join('、') },
+        ),
+        danger: true,
+        confirmText: t('确认清空并部署', 'Purge & Deploy'),
+        onConfirm: doSubmit,
+      })
+      return
+    }
+    await doSubmit()
+  }
+
   return (
+    <>
     <Modal title={qms?.installed ? t('重配 QMediaSync 容器', 'Reconfigure QMediaSync') : t('部署 QMediaSync (115 直连)', 'Deploy QMediaSync (115 Direct)')} onClose={onClose} widthClass="max-w-lg">
       <form onSubmit={submit} className="space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -794,16 +907,41 @@ export function QMSInstallModal({
           {t('默认初始账密为 admin / admin123，进入后台绑定 115 账号并设置 Emby 内网地址 http://emby:8096。', 'Default initial login is admin / admin123. Bind 115 in WebUI and point Emby internal URL to http://emby:8096.')}
         </p>
 
+        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-[11px]">
+          <p className="text-amber-700 dark:text-amber-400 leading-relaxed">
+            {t(
+              'QMediaSync 重装或切换镜像标签时，若保留旧配置或内置数据库文件可能导致容器报错重启；如遇到启动失败请勾选下方清空配置目录。',
+              'Keeping stale config or embedded DB files when reinstalling QMediaSync may cause crash loops; check below to clear the config directory if startup fails.',
+            )}
+          </p>
+          <HeroCheckbox
+            checked={purgeData}
+            onChange={setPurgeData}
+            label={t('部署前清空配置目录 ({dir}) 下的所有数据文件', 'Purge all files in config dir ({dir})', {
+              dir: configDir.trim() || '/opt/emby-115/qmediasync/config',
+            })}
+          />
+          <HeroCheckbox
+            checked={purgeMedia}
+            onChange={setPurgeMedia}
+            label={t('同时清空共享媒体 / STRM 目录 ({dir})（与 Emby 共用，请谨慎）', 'Also purge shared media dir ({dir}) (shared!)', {
+              dir: mediaDir.trim() || '/opt/emby-115/media',
+            })}
+          />
+        </div>
+
         <div className="flex justify-end gap-2 pt-2">
           <Button size="sm" variant="outline" onPress={onClose}>
             {t('取消', 'Cancel')}
           </Button>
-          <Button size="sm" variant="primary" type="submit" isDisabled={submitting}>
-            {t('确认部署', 'Deploy')}
+          <Button size="sm" variant={purgeData || purgeMedia ? 'danger' : 'primary'} type="submit" isDisabled={submitting}>
+            {purgeData || purgeMedia ? t('清空数据并重装', 'Purge & Reinstall') : t('确认部署', 'Deploy')}
           </Button>
         </div>
       </form>
     </Modal>
+    {confirmDialog}
+    </>
   )
 }
 
@@ -825,6 +963,7 @@ export function EmbyStackModal({
   toast: (m: string, err?: boolean) => void
 }) {
   const { t } = useI18n()
+  const { confirm, confirmDialog } = useConfirmDialog()
   const [installEmby, setInstallEmby] = useState(true)
   const [installQMS, setInstallQMS] = useState(true)
   const [embyImage, setEmbyImage] = useState(defaults.embyImage)
@@ -836,10 +975,16 @@ export function EmbyStackModal({
   const [localMounts, setLocalMounts] = useState<EmbyLocalMount[]>([])
   const [tz, setTZ] = useState('Asia/Shanghai')
   const [hwTranscode, setHwTranscode] = useState(false)
+  const [purgeEmbyData, setPurgeEmbyData] = useState(false)
+  const [purgeQmsData, setPurgeQmsData] = useState(false)
+  const [purgeMedia, setPurgeMedia] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setPurgeEmbyData(false)
+    setPurgeQmsData(false)
+    setPurgeMedia(false)
     const embyInst = Boolean(emby?.installed)
     const qmsInst = Boolean(qms?.installed)
     if (embyInst && !qmsInst) {
@@ -865,18 +1010,16 @@ export function EmbyStackModal({
 
   if (!open) return null
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!installEmby && !installQMS) {
-      toast(t('请至少选择一项要部署的工具', 'Select at least one component to deploy'), true)
-      return
-    }
+  const anyPurge = (installEmby && purgeEmbyData) || (installQMS && purgeQmsData) || purgeMedia
+
+  const doSubmit = async () => {
     setSubmitting(true)
     try {
       const sharedMedia = mediaDir.trim() || '/opt/emby-115/media'
       const sharedTZ = tz.trim() || 'Asia/Shanghai'
       await api('/api/v1/tools/emby-stack/install', {
         method: 'POST',
+        confirm: anyPurge,
         body: JSON.stringify({
           install_emby: installEmby,
           install_qmediasync: installQMS,
@@ -892,6 +1035,8 @@ export function EmbyStackModal({
             local_mounts: normalizeMountsForSubmit(localMounts),
             tz: sharedTZ,
             enable_hw_transcode: hwTranscode,
+            purge_data: installEmby && purgeEmbyData,
+            purge_media: installEmby && purgeMedia,
           },
           qmediasync: {
             container_name: qms?.container_name || 'qmediasync',
@@ -902,6 +1047,8 @@ export function EmbyStackModal({
             config_dir: qms?.config_dir || '/opt/emby-115/qmediasync/config',
             media_dir: sharedMedia,
             tz: sharedTZ,
+            purge_data: installQMS && purgeQmsData,
+            purge_media: !installEmby && installQMS && purgeMedia,
           },
         }),
       })
@@ -913,7 +1060,35 @@ export function EmbyStackModal({
     }
   }
 
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!installEmby && !installQMS) {
+      toast(t('请至少选择一项要部署的工具', 'Select at least one component to deploy'), true)
+      return
+    }
+    if (anyPurge) {
+      const dirs: string[] = []
+      if (installEmby && purgeEmbyData) dirs.push(emby?.config_dir || '/opt/emby-115/emby/config')
+      if (installQMS && purgeQmsData) dirs.push(qms?.config_dir || '/opt/emby-115/qmediasync/config')
+      if (purgeMedia) dirs.push(mediaDir.trim() || '/opt/emby-115/media')
+      confirm({
+        title: t('确认清空数据并组合部署', 'Purge Data & Deploy Stack'),
+        message: t(
+          '将在部署前永久删除以下目录中的所有数据文件（含隐藏文件，不可恢复）：{dirs}',
+          'This will permanently delete all files inside: {dirs}',
+          { dirs: dirs.join('、') },
+        ),
+        danger: true,
+        confirmText: t('确认清空并部署', 'Purge & Deploy'),
+        onConfirm: doSubmit,
+      })
+      return
+    }
+    await doSubmit()
+  }
+
   return (
+    <>
     <Modal title={t('一键部署 · Emby + 115 直连', 'Deploy Emby + 115 Direct')} onClose={onClose} widthClass="max-w-lg">
       <form onSubmit={submit} className="space-y-3.5">
         <div className="space-y-2 p-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
@@ -994,16 +1169,56 @@ export function EmbyStackModal({
           )}
         </p>
 
+        {(installEmby || installQMS) && (
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-[11px]">
+            {installQMS && (
+              <p className="text-amber-700 dark:text-amber-400 leading-relaxed">
+                {t(
+                  'QMediaSync 重装若保留旧配置或内置数据库可能导致容器报错重启；如遇到启动失败请勾选清空对应配置目录。',
+                  'Keeping stale QMediaSync config/DB files on reinstall may cause crash loops; check below to wipe if needed.',
+                )}
+              </p>
+            )}
+            {installEmby && (
+              <HeroCheckbox
+                checked={purgeEmbyData}
+                onChange={setPurgeEmbyData}
+                label={t('部署前清空 Emby 配置目录 ({dir})', 'Purge Emby config dir ({dir})', {
+                  dir: emby?.config_dir || '/opt/emby-115/emby/config',
+                })}
+              />
+            )}
+            {installQMS && (
+              <HeroCheckbox
+                checked={purgeQmsData}
+                onChange={setPurgeQmsData}
+                label={t('部署前清空 QMediaSync 配置目录 ({dir})', 'Purge QMediaSync config dir ({dir})', {
+                  dir: qms?.config_dir || '/opt/emby-115/qmediasync/config',
+                })}
+              />
+            )}
+            <HeroCheckbox
+              checked={purgeMedia}
+              onChange={setPurgeMedia}
+              label={t('同时清空共享媒体 / STRM 目录 ({dir})（请谨慎）', 'Also purge shared media dir ({dir}) (caution!)', {
+                dir: mediaDir.trim() || '/opt/emby-115/media',
+              })}
+            />
+          </div>
+        )}
+
         <div className="flex justify-end gap-2 pt-1">
           <Button size="sm" variant="outline" onPress={onClose}>
             {t('取消', 'Cancel')}
           </Button>
-          <Button size="sm" variant="primary" type="submit" isDisabled={submitting}>
-            {t('开始组合部署', 'Start Combo Deploy')}
+          <Button size="sm" variant={anyPurge ? 'danger' : 'primary'} type="submit" isDisabled={submitting}>
+            {anyPurge ? t('清空数据并部署', 'Purge & Deploy') : t('开始组合部署', 'Start Combo Deploy')}
           </Button>
         </div>
       </form>
     </Modal>
+    {confirmDialog}
+    </>
   )
 }
 

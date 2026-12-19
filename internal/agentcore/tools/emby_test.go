@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -220,5 +222,105 @@ func TestBuildDockerRunArgs(t *testing.T) {
 	qmsArgsHTTPS := strings.Join(BuildQMediaSyncRunArgs(qmsOpts), " ")
 	if !strings.Contains(qmsArgsHTTPS, "-p 8094:8094") {
 		t.Fatalf("expected https proxy port in QMediaSync args: %s", qmsArgsHTTPS)
+	}
+}
+
+func TestValidateSafePurgeDirAndRemoveEntries(t *testing.T) {
+	for _, bad := range []string{"", "/", "/opt", "/opt/panel", "/var/lib/panel", "/var/lib", "/var/run", "/media", "/mnt", "/srv", "/data", "/opt/../etc"} {
+		if _, err := validateSafePurgeDir(bad); err == nil {
+			t.Fatalf("expected error for broad/unsafe purge dir %q", bad)
+		}
+	}
+	for _, good := range []string{"/opt/emby-115/qmediasync/config", "/opt/emby-115/media", "/opt/vertex", "/data/custom-app"} {
+		if got, err := validateSafePurgeDir(good); err != nil || got != good {
+			t.Fatalf("expected %q accepted, got=%q err=%v", good, got, err)
+		}
+	}
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"a.txt", ".env", ".config/state.db", "sub/nested/file.yml"} {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeDirEntries(dir); err != nil {
+		t.Fatalf("removeDirEntries: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("directory itself should remain: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected directory empty after purge, got %d entries", len(entries))
+	}
+
+	// Refuse regular file
+	regFile := filepath.Join(dir, "plain.txt")
+	if err := os.WriteFile(regFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeDirEntries(regFile); err == nil {
+		t.Fatalf("expected error refusing to purge regular file")
+	}
+
+	// Refuse symlink when OS allows creating one
+	symTarget := t.TempDir()
+	symPath := filepath.Join(dir, "link")
+	if err := os.Symlink(symTarget, symPath); err == nil {
+		if err := removeDirEntries(symPath); err == nil {
+			t.Fatalf("expected error refusing to purge symlink")
+		}
+	}
+}
+
+func TestValidatePurgeOverlapAndLocalMounts(t *testing.T) {
+	// Emby: ConfigDir contains MediaDir without PurgeMedia -> reject
+	embyBad := EmbyInstallOpts{
+		ConfigDir: "/opt/app",
+		MediaDir:  "/opt/app/media",
+		PurgeData: true,
+	}
+	if err := ValidateEmbyInstall(&embyBad); err == nil {
+		t.Fatalf("expected error when purging config_dir that contains media_dir")
+	}
+	// Emby: ConfigDir contains MediaDir WITH PurgeMedia -> allowed
+	embyOK := embyBad
+	embyOK.PurgeMedia = true
+	if err := ValidateEmbyInstall(&embyOK); err != nil {
+		t.Fatalf("expected allowed when both purged, got %v", err)
+	}
+	// Emby: LocalMount under MediaDir while purging MediaDir -> reject
+	embyMountBad := EmbyInstallOpts{
+		ConfigDir:   "/opt/emby-115/emby/config",
+		MediaDir:    "/opt/emby-115/media",
+		PurgeMedia:  true,
+		LocalMounts: []EmbyLocalMount{{HostPath: "/opt/emby-115/media/local", ContainerPath: "/local"}},
+	}
+	if err := ValidateEmbyInstall(&embyMountBad); err == nil {
+		t.Fatalf("expected error when purging media_dir containing custom local mount")
+	}
+
+	// QMediaSync: MediaDir contains ConfigDir without PurgeData -> reject
+	qmsBad := QMediaSyncInstallOpts{
+		ConfigDir:  "/opt/qms/data/config",
+		MediaDir:   "/opt/qms/data",
+		PurgeMedia: true,
+	}
+	if err := ValidateQMediaSyncInstall(&qmsBad); err == nil {
+		t.Fatalf("expected error when purging media_dir that contains config_dir")
+	}
+	// QMediaSync: broad root refused on PurgeData
+	qmsRoot := QMediaSyncInstallOpts{
+		ConfigDir: "/opt/panel",
+		PurgeData: true,
+	}
+	if err := ValidateQMediaSyncInstall(&qmsRoot); err == nil {
+		t.Fatalf("expected error when purging /opt/panel")
 	}
 }

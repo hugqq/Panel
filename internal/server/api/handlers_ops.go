@@ -349,12 +349,16 @@ func (s *Server) handleSaveStack(w http.ResponseWriter, r *http.Request) {
 		ComposeYAML string `json:"compose_yaml"`
 		Env         string `json:"env"`
 		Action      string `json:"action"`
+		PurgeData   bool   `json:"purge_data"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
 		return
 	}
-	out, err := s.dm.SaveAndRunStack(req.Name, req.ComposeYAML, req.Env, req.Action)
+	if req.PurgeData && !auth.RequireConfirm(w, r) {
+		return
+	}
+	out, err := s.dm.SaveAndRunStackWithOptions(req.Name, req.ComposeYAML, req.Env, req.Action, req.PurgeData)
 	if err != nil {
 		auth.WriteJSON(w, 400, 40001, map[string]string{"output": out}, err.Error())
 		return
@@ -401,13 +405,17 @@ var reEnvKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Slug   string          `json:"slug"`
-		Name   string          `json:"name"`
-		NodeID string          `json:"node_id"`
-		Env    json.RawMessage `json:"env"`
+		Slug      string          `json:"slug"`
+		Name      string          `json:"name"`
+		NodeID    string          `json:"node_id"`
+		Env       json.RawMessage `json:"env"`
+		PurgeData bool            `json:"purge_data"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
+		return
+	}
+	if req.PurgeData && !auth.RequireConfirm(w, r) {
 		return
 	}
 	var yml, envSchema string
@@ -474,18 +482,23 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 		targetNode = strings.TrimSpace(r.Header.Get("X-Node-ID"))
 	}
 	if targetNode != "" && targetNode != "local" {
-		payload, _ := json.Marshal(map[string]string{
+		payload, _ := json.Marshal(map[string]any{
 			"name":         stackName,
 			"compose_yaml": yml,
 			"env":          envText,
 			"action":       "up",
+			"purge_data":   req.PurgeData,
 		})
+		fwdHeaders := map[string]string{"Content-Type": "application/json"}
+		if req.PurgeData {
+			fwdHeaders["X-Confirm-Action"] = "true"
+		}
 		tsk := s.taskMgr.StartAsyncStreamContext(targetNode, "install_app", "远程部署应用 "+stackName, func(ctx context.Context, appendLog func(string)) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			appendLog(fmt.Sprintf("正在向节点 %s 下发应用 %s ...\n", targetNode, stackName))
-			resp, err := s.hub.ForwardWithOptions(ctx, targetNode, http.MethodPost, "/api/v1/docker/stacks", map[string]string{"Content-Type": "application/json"}, payload, 180*time.Second)
+			resp, err := s.hub.ForwardWithOptions(ctx, targetNode, http.MethodPost, "/api/v1/docker/stacks", fwdHeaders, payload, 180*time.Second)
 			if err != nil {
 				return err
 			}
@@ -505,7 +518,7 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return s.dm.SaveAndRunStackStream(stackName, yml, envText, "up", appendLog)
+		return s.dm.SaveAndRunStackStreamWithOptions(stackName, yml, envText, "up", req.PurgeData, appendLog)
 	})
 	auth.WriteJSON(w, 200, 0, tsk, "ok")
 }
@@ -914,6 +927,7 @@ func (s *Server) handleInstallDBEngine(w http.ResponseWriter, r *http.Request) {
 		Host       string `json:"host"`
 		User       string `json:"admin_user"`
 		Password   string `json:"password"`
+		PurgeData  bool   `json:"purge_data"`
 	}
 	if err := decodeBody(r, &req); err != nil {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
@@ -930,6 +944,9 @@ func (s *Server) handleInstallDBEngine(w http.ResponseWriter, r *http.Request) {
 		auth.WriteJSON(w, 400, 40001, nil, "deploy_mode must be container, native, or external")
 		return
 	}
+	if mode == "container" && req.PurgeData && !auth.RequireConfirm(w, r) {
+		return
+	}
 	opts := dbclient.InstallOptions{
 		Engine:     req.Engine,
 		Version:    req.Version,
@@ -940,6 +957,7 @@ func (s *Server) handleInstallDBEngine(w http.ResponseWriter, r *http.Request) {
 		Host:       req.Host,
 		AdminUser:  req.User,
 		Password:   req.Password,
+		PurgeData:  mode == "container" && req.PurgeData,
 	}
 	if mode == "external" {
 		srv, err := s.dbm.Install(opts, nil)

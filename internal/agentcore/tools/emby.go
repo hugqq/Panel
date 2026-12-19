@@ -42,6 +42,8 @@ type EmbyInstallOpts struct {
 	LocalMounts       []EmbyLocalMount `json:"local_mounts,omitempty"`
 	TZ                string           `json:"tz"`
 	EnableHWTranscode bool             `json:"enable_hw_transcode"`
+	PurgeData         bool             `json:"purge_data,omitempty"`
+	PurgeMedia        bool             `json:"purge_media,omitempty"`
 }
 
 type QMediaSyncInstallOpts struct {
@@ -53,6 +55,8 @@ type QMediaSyncInstallOpts struct {
 	ConfigDir      string `json:"config_dir"`
 	MediaDir       string `json:"media_dir"`
 	TZ             string `json:"tz"`
+	PurgeData      bool   `json:"purge_data,omitempty"`
+	PurgeMedia     bool   `json:"purge_media,omitempty"`
 }
 
 type EmbyStackInstallOpts struct {
@@ -260,6 +264,32 @@ func ValidateEmbyInstall(opts *EmbyInstallOpts) error {
 		})
 	}
 	opts.LocalMounts = normalizedMounts
+	if opts.PurgeData {
+		if _, err := validateSafePurgeDir(opts.ConfigDir); err != nil {
+			return fmt.Errorf("config_dir: %w", err)
+		}
+		if !opts.PurgeMedia && isSameOrSubpath(opts.ConfigDir, opts.MediaDir) {
+			return errors.New("config_dir contains media_dir; refusing to purge config_dir without purge_media")
+		}
+		for _, lm := range opts.LocalMounts {
+			if isSameOrSubpath(opts.ConfigDir, lm.HostPath) {
+				return fmt.Errorf("config_dir contains custom local mount %s; refusing to purge", lm.HostPath)
+			}
+		}
+	}
+	if opts.PurgeMedia {
+		if _, err := validateSafePurgeDir(opts.MediaDir); err != nil {
+			return fmt.Errorf("media_dir: %w", err)
+		}
+		if !opts.PurgeData && isSameOrSubpath(opts.MediaDir, opts.ConfigDir) {
+			return errors.New("media_dir contains config_dir; refusing to purge media_dir without purge_data")
+		}
+		for _, lm := range opts.LocalMounts {
+			if isSameOrSubpath(opts.MediaDir, lm.HostPath) {
+				return fmt.Errorf("media_dir contains custom local mount %s; refusing to purge", lm.HostPath)
+			}
+		}
+	}
 	if err := validateContainerArg(opts.TZ, "tz"); err != nil {
 		return err
 	}
@@ -339,6 +369,22 @@ func ValidateQMediaSyncInstall(opts *QMediaSyncInstallOpts) error {
 
 	if opts.ConfigDir == opts.MediaDir {
 		return errors.New("config_dir and media_dir must differ")
+	}
+	if opts.PurgeData {
+		if _, err := validateSafePurgeDir(opts.ConfigDir); err != nil {
+			return fmt.Errorf("config_dir: %w", err)
+		}
+		if !opts.PurgeMedia && isSameOrSubpath(opts.ConfigDir, opts.MediaDir) {
+			return errors.New("config_dir contains media_dir; refusing to purge config_dir without purge_media")
+		}
+	}
+	if opts.PurgeMedia {
+		if _, err := validateSafePurgeDir(opts.MediaDir); err != nil {
+			return fmt.Errorf("media_dir: %w", err)
+		}
+		if !opts.PurgeData && isSameOrSubpath(opts.MediaDir, opts.ConfigDir) {
+			return errors.New("media_dir contains config_dir; refusing to purge media_dir without purge_data")
+		}
 	}
 	if err := validateContainerArg(opts.TZ, "tz"); err != nil {
 		return err
@@ -497,8 +543,8 @@ func inspectDockerContainer(name string) (installed, running bool, state, starte
 		return
 	}
 	installed = true
-	running = parts[0] == "true"
 	state = parts[1]
+	running = parts[0] == "true" && state == "running"
 	startedAt = parts[2]
 	image = parts[3]
 	if !running {
@@ -688,7 +734,13 @@ func (m *Manager) InstallEmby(opts EmbyInstallOpts, appendLog func(string)) erro
 	}
 
 	if runtime.GOOS != "linux" {
-		appendLog(fmt.Sprintf("[win-mock] Deploying Emby %s (%s) on :%d\n", opts.Image, opts.ContainerName, opts.Port))
+		appendLog(fmt.Sprintf("[win-mock] Deploying Emby %s (%s) on :%d (purge_data=%v, purge_media=%v)\n", opts.Image, opts.ContainerName, opts.Port, opts.PurgeData, opts.PurgeMedia))
+		if opts.PurgeData {
+			appendLog(fmt.Sprintf("[win-mock] Purging Emby config directory %s...\n", opts.ConfigDir))
+		}
+		if opts.PurgeMedia {
+			appendLog(fmt.Sprintf("[win-mock] Purging shared media directory %s...\n", opts.MediaDir))
+		}
 		_ = m.saveEmbyMeta(embyMeta{
 			ContainerName:     opts.ContainerName,
 			Image:             opts.Image,
@@ -742,6 +794,25 @@ func (m *Manager) InstallEmby(opts EmbyInstallOpts, appendLog func(string)) erro
 	}
 	_ = exec.Command("docker", "rm", "-f", opts.ContainerName).Run()
 
+	if opts.PurgeData {
+		appendLog(fmt.Sprintf("Purging Emby config directory %s...\n", opts.ConfigDir))
+		if err := purgeDirContents(opts.ConfigDir); err != nil {
+			return fmt.Errorf("purge config_dir: %w", err)
+		}
+		if err := os.MkdirAll(opts.ConfigDir, 0o755); err != nil {
+			return err
+		}
+	}
+	if opts.PurgeMedia {
+		appendLog(fmt.Sprintf("Purging shared media directory %s...\n", opts.MediaDir))
+		if err := purgeDirContents(opts.MediaDir); err != nil {
+			return fmt.Errorf("purge media_dir: %w", err)
+		}
+		if err := os.MkdirAll(opts.MediaDir, 0o755); err != nil {
+			return err
+		}
+	}
+
 	appendLog(fmt.Sprintf("Starting container %s on port %d...\n", opts.ContainerName, opts.Port))
 	if err := tasks.RunCmdStream("docker", BuildEmbyRunArgs(opts), appendLog); err != nil {
 		return err
@@ -790,7 +861,13 @@ func (m *Manager) InstallQMediaSync(opts QMediaSyncInstallOpts, appendLog func(s
 	}
 
 	if runtime.GOOS != "linux" {
-		appendLog(fmt.Sprintf("[win-mock] Deploying QMediaSync %s (%s) on WebUI :%d, 302 Proxy :%d\n", opts.Image, opts.ContainerName, opts.WebPort, opts.ProxyPort))
+		appendLog(fmt.Sprintf("[win-mock] Deploying QMediaSync %s (%s) on WebUI :%d, 302 Proxy :%d (purge_data=%v, purge_media=%v)\n", opts.Image, opts.ContainerName, opts.WebPort, opts.ProxyPort, opts.PurgeData, opts.PurgeMedia))
+		if opts.PurgeData {
+			appendLog(fmt.Sprintf("[win-mock] Purging QMediaSync config directory %s...\n", opts.ConfigDir))
+		}
+		if opts.PurgeMedia {
+			appendLog(fmt.Sprintf("[win-mock] Purging shared media directory %s...\n", opts.MediaDir))
+		}
 		_ = m.saveQMSMeta(qmsMeta{
 			ContainerName:  opts.ContainerName,
 			Image:          opts.Image,
@@ -830,6 +907,25 @@ func (m *Manager) InstallQMediaSync(opts QMediaSyncInstallOpts, appendLog func(s
 		_ = exec.Command("docker", "rm", "-f", prev.ContainerName).Run()
 	}
 	_ = exec.Command("docker", "rm", "-f", opts.ContainerName).Run()
+
+	if opts.PurgeData {
+		appendLog(fmt.Sprintf("Purging QMediaSync config directory %s...\n", opts.ConfigDir))
+		if err := purgeDirContents(opts.ConfigDir); err != nil {
+			return fmt.Errorf("purge config_dir: %w", err)
+		}
+		if err := os.MkdirAll(opts.ConfigDir, 0o755); err != nil {
+			return err
+		}
+	}
+	if opts.PurgeMedia {
+		appendLog(fmt.Sprintf("Purging shared media directory %s...\n", opts.MediaDir))
+		if err := purgeDirContents(opts.MediaDir); err != nil {
+			return fmt.Errorf("purge media_dir: %w", err)
+		}
+		if err := os.MkdirAll(opts.MediaDir, 0o755); err != nil {
+			return err
+		}
+	}
 
 	appendLog(fmt.Sprintf("Starting container %s (WebUI :%d, 302 Proxy :%d)...\n", opts.ContainerName, opts.WebPort, opts.ProxyPort))
 	if err := tasks.RunCmdStream("docker", BuildQMediaSyncRunArgs(opts), appendLog); err != nil {

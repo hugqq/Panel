@@ -59,6 +59,7 @@ type InstallOptions struct {
 	Host       string
 	AdminUser  string
 	Password   string
+	PurgeData  bool
 }
 
 type Manager struct {
@@ -396,6 +397,10 @@ func (m *Manager) InstallContext(ctx context.Context, opts InstallOptions, logf 
 				return Server{}, fmt.Errorf("docker pull %s failed: %w", img, err)
 			}
 			_ = exec.Command("docker", "rm", "-f", cname).Run()
+			if opts.PurgeData {
+				logf(fmt.Sprintf("[db] purging existing data volume %s...\n", volName))
+				_ = exec.Command("docker", "volume", "rm", "-f", volName).Run()
+			}
 			args := []string{
 				"run", "-d", "--name", cname, "--restart", "unless-stopped",
 				"-p", fmt.Sprintf("%s:%d:%d", bindAddr, port, cPort),
@@ -418,6 +423,8 @@ func (m *Manager) InstallContext(ctx context.Context, opts InstallOptions, logf 
 			} else {
 				return Server{}, fmt.Errorf("docker run %s failed: %s (%w)", img, strings.TrimSpace(string(out)), err)
 			}
+		} else if opts.PurgeData {
+			logf(fmt.Sprintf("[mock] purging existing data volume panel-%s-%d-data...\n", engine, port))
 		}
 	}
 

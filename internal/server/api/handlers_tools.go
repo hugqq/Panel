@@ -101,6 +101,9 @@ func (s *Server) handleToolVertexInstall(w http.ResponseWriter, r *http.Request)
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
 		return
 	}
+	if req.PurgeData && !auth.RequireConfirm(w, r) {
+		return
+	}
 	tsk := s.taskMgr.StartAsyncStreamContext("local", "install_engine", "部署 Vertex", func(ctx context.Context, appendLog func(string)) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -108,7 +111,11 @@ func (s *Server) handleToolVertexInstall(w http.ResponseWriter, r *http.Request)
 		return s.tm.InstallVertex(req, appendLog)
 	})
 	uid, uname := s.actor(r)
-	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "vertex_install", req.ContainerName, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
+	auditTarget := req.ContainerName
+	if req.PurgeData {
+		auditTarget += " (purge_data=true)"
+	}
+	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "vertex_install", auditTarget, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
 	auth.WriteJSON(w, 200, 0, tsk, "ok")
 }
 
@@ -188,6 +195,9 @@ func (s *Server) handleToolStackInstall(w http.ResponseWriter, r *http.Request) 
 			auth.WriteJSON(w, 400, 40001, nil, "Vertex: "+err.Error())
 			return
 		}
+		if req.Vertex.PurgeData && !auth.RequireConfirm(w, r) {
+			return
+		}
 	}
 
 	tsk := s.taskMgr.StartAsyncStreamContext("local", "install_engine", "一键组合部署 PT 工具", func(ctx context.Context, appendLog func(string)) error {
@@ -226,6 +236,9 @@ func (s *Server) handleToolEmbyInstall(w http.ResponseWriter, r *http.Request) {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
 		return
 	}
+	if (req.PurgeData || req.PurgeMedia) && !auth.RequireConfirm(w, r) {
+		return
+	}
 	tsk := s.taskMgr.StartAsyncStreamContext("local", "install_engine", "部署 Emby ("+req.ContainerName+")", func(ctx context.Context, appendLog func(string)) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -233,7 +246,11 @@ func (s *Server) handleToolEmbyInstall(w http.ResponseWriter, r *http.Request) {
 		return s.tm.InstallEmby(req, appendLog)
 	})
 	uid, uname := s.actor(r)
-	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "emby_install", req.ContainerName, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
+	auditTarget := req.ContainerName
+	if req.PurgeData || req.PurgeMedia {
+		auditTarget = fmt.Sprintf("%s (purge_data=%v,purge_media=%v)", req.ContainerName, req.PurgeData, req.PurgeMedia)
+	}
+	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "emby_install", auditTarget, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
 	auth.WriteJSON(w, 200, 0, tsk, "ok")
 }
 
@@ -287,6 +304,9 @@ func (s *Server) handleToolQMSInstall(w http.ResponseWriter, r *http.Request) {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
 		return
 	}
+	if (req.PurgeData || req.PurgeMedia) && !auth.RequireConfirm(w, r) {
+		return
+	}
 	tsk := s.taskMgr.StartAsyncStreamContext("local", "install_engine", "部署 QMediaSync ("+req.ContainerName+")", func(ctx context.Context, appendLog func(string)) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -294,7 +314,11 @@ func (s *Server) handleToolQMSInstall(w http.ResponseWriter, r *http.Request) {
 		return s.tm.InstallQMediaSync(req, appendLog)
 	})
 	uid, uname := s.actor(r)
-	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "qmediasync_install", req.ContainerName, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
+	auditTarget := req.ContainerName
+	if req.PurgeData || req.PurgeMedia {
+		auditTarget = fmt.Sprintf("%s (purge_data=%v,purge_media=%v)", req.ContainerName, req.PurgeData, req.PurgeMedia)
+	}
+	s.st.WriteAudit(uid, uname, "ops", "local", "tools", "qmediasync_install", auditTarget, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "")
 	auth.WriteJSON(w, 200, 0, tsk, "ok")
 }
 
@@ -347,6 +371,15 @@ func (s *Server) handleToolEmbyStackInstall(w http.ResponseWriter, r *http.Reque
 	if err := toolsmgr.ValidateEmbyStackInstall(&req); err != nil {
 		auth.WriteJSON(w, 400, 40001, nil, err.Error())
 		return
+	}
+	needsConfirm := (req.InstallEmby && (req.Emby.PurgeData || req.Emby.PurgeMedia)) ||
+		(req.InstallQMediaSync && (req.QMediaSync.PurgeData || req.QMediaSync.PurgeMedia))
+	if needsConfirm && !auth.RequireConfirm(w, r) {
+		return
+	}
+	// Avoid double-purging the shared media directory when both components are reinstalled together.
+	if req.InstallEmby && req.InstallQMediaSync && req.Emby.PurgeMedia && req.QMediaSync.PurgeMedia && req.Emby.MediaDir == req.QMediaSync.MediaDir {
+		req.QMediaSync.PurgeMedia = false
 	}
 
 	tsk := s.taskMgr.StartAsyncStreamContext("local", "install_engine", "一键部署 Emby + 115 直连", func(ctx context.Context, appendLog func(string)) error {

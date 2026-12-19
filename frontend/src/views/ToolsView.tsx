@@ -52,6 +52,7 @@ import {
   PageToolbar,
   StatusDot,
   ViewportCard,
+  useConfirmDialog,
 } from '../components/UiPrimitives'
 
 interface QBVersionSpec {
@@ -206,6 +207,7 @@ function VertexIcon() {
 export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: boolean) => void; role?: 'admin' | 'viewer' }) {
   const isViewer = role === 'viewer'
   const { t } = useI18n()
+  const { confirm, confirmDialog } = useConfirmDialog()
 
   const cachedStatus = getCached<ToolsStatus>('/api/v1/tools/status')
   const cachedCatalog = getCached<ToolsCatalog>('/api/v1/tools/catalog')
@@ -279,11 +281,13 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
   const [vTZ, setVTZ] = useState('Asia/Shanghai')
   const [vRestoreURL, setVRestoreURL] = useState('')
   const [vRestorePass, setVRestorePass] = useState('')
+  const [vPurgeData, setVPurgeData] = useState(false)
 
   // One-click stack combo modal
   const [stackOpen, setStackOpen] = useState(false)
   const [stackQB, setStackQB] = useState(true)
   const [stackVertex, setStackVertex] = useState(true)
+  const [stackVertexPurgeData, setStackVertexPurgeData] = useState(false)
   const [stackQBVer, setStackQBVer] = useState('4.3.9')
   const [stackLTVer, setStackLTVer] = useState('v1.2.20')
   const [stackSharedPass, setStackSharedPass] = useState('')
@@ -432,6 +436,7 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
     }
     setVRestoreURL('')
     setVRestorePass('')
+    setVPurgeData(false)
     setVModalOpen(true)
   }
 
@@ -459,12 +464,12 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
     }
   }
 
-  const submitVertexInstall = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const doSubmitVertexInstall = async () => {
     setSubmitting(true)
     try {
       await api('/api/v1/tools/vertex/install', {
         method: 'POST',
+        confirm: vPurgeData,
         body: JSON.stringify({
           container_name: vName.trim() || 'vertex',
           image: vImage.trim() || 'lswl/vertex:stable',
@@ -475,6 +480,7 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
           tz: vTZ.trim() || 'Asia/Shanghai',
           restore_zip_url: vRestoreURL.trim(),
           restore_zip_password: vRestorePass,
+          purge_data: vPurgeData,
         }),
       })
       setVModalOpen(false)
@@ -484,16 +490,32 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
     }
   }
 
-  const submitStackInstall = async (e: React.FormEvent) => {
+  const submitVertexInstall = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!stackQB && !stackVertex) {
-      toast(t('请至少选择一项要部署的工具', 'Select at least one tool to deploy'), true)
+    if (vPurgeData) {
+      const targetDir = vDataDir.trim() || '/opt/vertex'
+      confirm({
+        title: t('确认清空数据并重装 Vertex', 'Purge Data & Reinstall Vertex'),
+        message: t(
+          '将在部署前永久删除 {dir} 中的所有数据文件（含隐藏文件，不可恢复）；如填写了 data.zip 恢复地址将在清空后解压恢复。',
+          'This will permanently delete all files inside {dir} before deploying (restore archive, if set, will be extracted afterward).',
+          { dir: targetDir },
+        ),
+        danger: true,
+        confirmText: t('确认清空并部署', 'Purge & Deploy'),
+        onConfirm: doSubmitVertexInstall,
+      })
       return
     }
+    await doSubmitVertexInstall()
+  }
+
+  const doSubmitStackInstall = async () => {
     setSubmitting(true)
     try {
       await api('/api/v1/tools/stack/install', {
         method: 'POST',
+        confirm: stackVertex && stackVertexPurgeData,
         body: JSON.stringify({
           install_qb: stackQB,
           install_vertex: stackVertex,
@@ -515,6 +537,7 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
             username: vUser.trim() || 'admin',
             password: stackSharedPass,
             tz: 'Asia/Shanghai',
+            purge_data: stackVertex && stackVertexPurgeData,
           },
         }),
       })
@@ -523,6 +546,28 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const submitStackInstall = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!stackQB && !stackVertex) {
+      toast(t('请至少选择一项要部署的工具', 'Select at least one tool to deploy'), true)
+      return
+    }
+    if (stackVertex && stackVertexPurgeData) {
+      confirm({
+        title: t('确认清空 Vertex 数据并部署', 'Purge Vertex Data & Deploy'),
+        message: t(
+          '将在部署前永久删除 /opt/vertex 中的所有数据文件（含隐藏文件，不可恢复）。',
+          'This will permanently delete all files inside /opt/vertex before deploying.',
+        ),
+        danger: true,
+        confirmText: t('确认清空并部署', 'Purge & Deploy'),
+        onConfirm: doSubmitStackInstall,
+      })
+      return
+    }
+    await doSubmitStackInstall()
   }
 
   const actionTool = async (target: 'qb' | 'vertex' | 'emby' | 'qmediasync', action: 'start' | 'stop' | 'restart') => {
@@ -623,6 +668,7 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
       setStackVertex(true)
     }
     setStackSharedPass('')
+    setStackVertexPurgeData(false)
     setStackQBVer(catalog?.default_qb_version || '4.3.9')
     setStackLTVer(catalog?.default_lt_version || 'v1.2.20')
     setQbWebPort(String(qb?.web_port || 8080))
@@ -1738,9 +1784,23 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
           <div className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[var(--surface-2)] border border-[var(--border)]">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <Chip size="sm" variant="soft" color={vx.running ? 'success' : 'warning'} className="mono gap-1.5">
-                  <StatusDot ok={vx.running} warn={!vx.running} />
-                  <span>{vx.running ? t('运行中', 'Running') : t('已停止', 'Stopped')}</span>
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color={vx.container_state === 'restarting' ? 'warning' : vx.running ? 'success' : 'warning'}
+                  className="mono gap-1.5"
+                >
+                  <StatusDot
+                    ok={vx.running && vx.container_state !== 'restarting'}
+                    warn={!vx.running || vx.container_state === 'restarting'}
+                  />
+                  <span>
+                    {vx.container_state === 'restarting'
+                      ? t('重启中', 'Restarting')
+                      : vx.running
+                        ? t('运行中', 'Running')
+                        : t('已停止', 'Stopped')}
+                  </span>
                 </Chip>
                 <a
                   href={`http://${webHost}:${vx.port || 3000}`}
@@ -1987,12 +2047,24 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
               </div>
             </div>
 
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px]">
+              <HeroCheckbox
+                checked={vPurgeData}
+                onChange={setVPurgeData}
+                label={t(
+                  '部署前清空 Vertex 数据目录 ({dir}) 下的所有数据文件（若填写了 data.zip 将在清空后恢复）',
+                  'Purge all files in Vertex data dir ({dir}) before deploying (restore zip extracts after)',
+                  { dir: vDataDir.trim() || '/opt/vertex' },
+                )}
+              />
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <Button size="sm" variant="outline" onPress={() => setVModalOpen(false)}>
                 {t('取消', 'Cancel')}
               </Button>
-              <Button size="sm" variant="primary" type="submit" isDisabled={submitting}>
-                {t('确认部署', 'Deploy')}
+              <Button size="sm" variant={vPurgeData ? 'danger' : 'primary'} type="submit" isDisabled={submitting}>
+                {vPurgeData ? t('清空数据并重装', 'Purge & Reinstall') : t('确认部署', 'Deploy')}
               </Button>
             </div>
           </form>
@@ -2045,12 +2117,25 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
               <Input className="w-full mono" type="password" value={stackSharedPass} onChange={(e) => setStackSharedPass(e.target.value)} />
             </div>
 
+            {stackVertex && (
+              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px]">
+                <HeroCheckbox
+                  checked={stackVertexPurgeData}
+                  onChange={setStackVertexPurgeData}
+                  label={t(
+                    '部署前清空 Vertex 数据目录 (/opt/vertex) 下的所有数据文件',
+                    'Purge all files in Vertex data dir (/opt/vertex) before deploying',
+                  )}
+                />
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-1">
               <Button size="sm" variant="outline" onPress={() => setStackOpen(false)}>
                 {t('取消', 'Cancel')}
               </Button>
-              <Button size="sm" variant="primary" type="submit" isDisabled={submitting}>
-                {t('开始组合部署', 'Start Combo Deploy')}
+              <Button size="sm" variant={stackVertex && stackVertexPurgeData ? 'danger' : 'primary'} type="submit" isDisabled={submitting}>
+                {stackVertex && stackVertexPurgeData ? t('清空数据并部署', 'Purge & Deploy') : t('开始组合部署', 'Start Combo Deploy')}
               </Button>
             </div>
           </form>
@@ -2371,6 +2456,7 @@ export function ToolsView({ toast, role = 'admin' }: { toast: (m: string, err?: 
           </div>
         </Modal>
       )}
+      {confirmDialog}
     </PageShell>
   )
 }

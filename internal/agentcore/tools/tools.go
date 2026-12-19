@@ -165,6 +165,7 @@ type VertexInstallOpts struct {
 	TZ                 string `json:"tz"`
 	RestoreZipURL      string `json:"restore_zip_url"`
 	RestoreZipPassword string `json:"restore_zip_password"`
+	PurgeData          bool   `json:"purge_data,omitempty"`
 }
 
 type qbMeta struct {
@@ -366,6 +367,58 @@ func validateSafeAbsPath(p string) (string, error) {
 	return cleaned, nil
 }
 
+func validateSafePurgeDir(p string) (string, error) {
+	cleaned, err := validateSafeAbsPath(p)
+	if err != nil {
+		return "", err
+	}
+	switch cleaned {
+	case "/opt/panel", "/var/lib/panel", "/var/lib", "/var/run", "/media", "/mnt", "/srv", "/data":
+		return "", fmt.Errorf("refusing broad/sensitive directory for purge: %s", cleaned)
+	}
+	return cleaned, nil
+}
+
+func isSameOrSubpath(parent, child string) bool {
+	p := path.Clean(parent)
+	c := path.Clean(child)
+	return c == p || strings.HasPrefix(c, p+"/")
+}
+
+func removeDirEntries(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to purge symlink: %s", dir)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("refusing to purge non-directory: %s", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return fmt.Errorf("remove %s: %w", filepath.Join(dir, entry.Name()), err)
+		}
+	}
+	return nil
+}
+
+func purgeDirContents(rawDir string) error {
+	cleanDir, err := validateSafePurgeDir(rawDir)
+	if err != nil {
+		return err
+	}
+	return removeDirEntries(cleanDir)
+}
+
 func validateNoShellMeta(val, field string) error {
 	if strings.ContainsAny(val, " \t\r\n;|&$`<>\"'\\") {
 		return fmt.Errorf("%s contains unsafe characters", field)
@@ -489,6 +542,11 @@ func ValidateVertexInstall(opts *VertexInstallOpts) error {
 	cleanDir, err := validateSafeAbsPath(opts.DataDir)
 	if err != nil {
 		return fmt.Errorf("data_dir: %w", err)
+	}
+	if opts.PurgeData {
+		if _, err := validateSafePurgeDir(cleanDir); err != nil {
+			return fmt.Errorf("data_dir: %w", err)
+		}
 	}
 	opts.DataDir = cleanDir
 	if !reUsername.MatchString(opts.Username) {
@@ -893,8 +951,8 @@ func (m *Manager) fillVertexStatus(st *VertexStatus) {
 		return
 	}
 	st.Installed = true
-	st.Running = parts[0] == "true"
 	st.ContainerState = parts[1]
+	st.Running = parts[0] == "true" && st.ContainerState == "running"
 	st.StartedAt = parts[2]
 	if parts[3] != "" {
 		st.Image = parts[3]
@@ -1342,7 +1400,10 @@ func (m *Manager) InstallVertex(opts VertexInstallOpts, appendLog func(string)) 
 	}
 
 	if runtime.GOOS != "linux" {
-		appendLog(fmt.Sprintf("[win-mock] Deploying Vertex %s (%s) on :%d\n", opts.Image, opts.ContainerName, opts.Port))
+		appendLog(fmt.Sprintf("[win-mock] Deploying Vertex %s (%s) on :%d (purge_data=%v)\n", opts.Image, opts.ContainerName, opts.Port, opts.PurgeData))
+		if opts.PurgeData {
+			appendLog(fmt.Sprintf("[win-mock] Purging Vertex data directory %s...\n", opts.DataDir))
+		}
 		_ = m.saveVertexMeta(vertexMeta{
 			ContainerName: opts.ContainerName,
 			Image:         opts.Image,
@@ -1363,31 +1424,45 @@ func (m *Manager) InstallVertex(opts VertexInstallOpts, appendLog func(string)) 
 		return err
 	}
 
-	if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
-		return err
-	}
-
+	var tmpZip string
 	if opts.RestoreZipURL != "" {
 		tmpFile, terr := os.CreateTemp("", "panel-vertex-*.zip")
 		if terr != nil {
 			return fmt.Errorf("create temp restore file: %w", terr)
 		}
-		tmpZip := tmpFile.Name()
+		tmpZip = tmpFile.Name()
 		_ = tmpFile.Close()
 		defer os.Remove(tmpZip)
 		if err := m.downloadFileVerified([]string{opts.RestoreZipURL}, tmpZip, "", appendLog); err != nil {
 			return fmt.Errorf("download restore archive: %w", err)
 		}
-		if err := m.extractRestoreZip(tmpZip, opts.DataDir, opts.RestoreZipPassword, appendLog); err != nil {
-			return fmt.Errorf("extract restore archive: %w", err)
-		}
 	}
-
-	_ = exec.Command("docker", "rm", "-f", opts.ContainerName).Run()
 
 	appendLog(fmt.Sprintf("Pulling image %s...\n", opts.Image))
 	if err := tasks.RunCmdStream("docker", []string{"pull", opts.Image}, appendLog); err != nil {
 		return err
+	}
+
+	if prev, ok := m.loadVertexMeta(); ok && prev.ContainerName != "" && prev.ContainerName != opts.ContainerName {
+		appendLog(fmt.Sprintf("Removing previous Vertex container %s...\n", prev.ContainerName))
+		_ = exec.Command("docker", "rm", "-f", prev.ContainerName).Run()
+	}
+	_ = exec.Command("docker", "rm", "-f", opts.ContainerName).Run()
+
+	if opts.PurgeData {
+		appendLog(fmt.Sprintf("Purging Vertex data directory %s...\n", opts.DataDir))
+		if err := purgeDirContents(opts.DataDir); err != nil {
+			return fmt.Errorf("purge data_dir: %w", err)
+		}
+	}
+	if err := os.MkdirAll(opts.DataDir, 0o755); err != nil {
+		return err
+	}
+
+	if tmpZip != "" {
+		if err := m.extractRestoreZip(tmpZip, opts.DataDir, opts.RestoreZipPassword, appendLog); err != nil {
+			return fmt.Errorf("extract restore archive: %w", err)
+		}
 	}
 
 	appendLog(fmt.Sprintf("Starting container %s on port %d...\n", opts.ContainerName, opts.Port))

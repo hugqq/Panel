@@ -124,8 +124,9 @@ else
     fi
   fi
   echo "[Panel] Downloading update from ${UPDATE_URL}..."
-  curl -fL --connect-timeout 15 --max-time 300 "$UPDATE_URL" -o "$TMP_RAW"
+  curl -fsSL --connect-timeout 15 --max-time 300 "$UPDATE_URL" -o "$TMP_RAW"
   if [ -f "$CHECKSUMS_FILE" ] || [ "$REQUIRE_CHECKSUM" -eq 1 ]; then
+    echo "[Panel] Verifying SHA-256 checksum..."
     verify_sha256 "$TMP_RAW" "$ASSET_NAME" "$REQUIRE_CHECKSUM"
   fi
 fi
@@ -154,6 +155,7 @@ fi
 chmod 0755 "$TMP_BIN"
 
 mkdir -p "${DATA_DIR}/backups"
+echo "[Panel] Stopping panel-server & backing up database..."
 systemctl stop panel-server 2>/dev/null || true
 
 BAK_DB=""
@@ -174,6 +176,7 @@ fi
 
 mv -f "$TMP_BIN" "${INSTALL_DIR}/panel-server"
 ln -sf "${INSTALL_DIR}/panel-server" /usr/local/bin/panel
+echo "[Panel] Starting updated panel-server & running health check..."
 systemctl start panel-server
 
 HEALTH_OK=0
@@ -210,6 +213,7 @@ fi
 
 # Sync panel-agent binaries & helper scripts when updating from GitHub Release
 if [ -n "$RELEASE_BASE" ]; then
+  echo "[Panel] Syncing panel-agent binaries & helper scripts..."
   for a in amd64 arm64; do
     if curl -fsSL --connect-timeout 15 --max-time 300 "${RELEASE_BASE}/panel-agent-linux-${a}" -o "${INSTALL_DIR}/panel-agent-linux-${a}.new" 2>/dev/null; then
       if verify_sha256 "${INSTALL_DIR}/panel-agent-linux-${a}.new" "panel-agent-linux-${a}" 0; then

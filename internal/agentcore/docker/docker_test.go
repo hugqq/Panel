@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -158,5 +160,71 @@ func TestBuildRunArgs(t *testing.T) {
 	}
 	if _, _, err := buildRunArgs(ContainerCreateSpec{Name: "bad name", Image: "alpine"}); err == nil {
 		t.Fatalf("expected error for invalid container name")
+	}
+}
+
+func TestValidateSafeDockerPurgeDirAndMounts(t *testing.T) {
+	for _, bad := range []string{"", "/", "/opt", "/opt/panel", "/var/lib/panel", "/var/lib", "/var/run", "/media", "/mnt", "/srv", "/data", "/etc/../tmp"} {
+		if _, err := validateSafeDockerPurgeDir(bad); err == nil {
+			t.Fatalf("expected error for broad/unsafe docker purge dir %q", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".hidden", "data.db"), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("a: 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeDockerDirEntries(dir); err != nil {
+		t.Fatalf("removeDockerDirEntries: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("expected dir to persist: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty dir, got %d entries", len(entries))
+	}
+
+	symTarget := t.TempDir()
+	symPath := filepath.Join(dir, "sym")
+	if err := os.Symlink(symTarget, symPath); err == nil {
+		if err := removeDockerDirEntries(symPath); err == nil {
+			t.Fatalf("expected symlink refusal")
+		}
+	}
+
+	// validatePurgeMounts rules
+	baseSpec := ContainerCreateSpec{
+		Mounts: []MountSpec{
+			{Type: "bind", Source: "/opt/myapp/config", Target: "/config", ReadOnly: false},
+			{Type: "bind", Source: "/opt/myapp/ro", Target: "/ro", ReadOnly: true},
+			{Type: "bind", Source: "/var/run/docker.sock", Target: "/var/run/docker.sock", ReadOnly: false},
+			{Type: "volume", Source: "myapp-data", Target: "/data", ReadOnly: false},
+			{Type: "bind", Source: "/opt/panel", Target: "/panel", ReadOnly: false},
+		},
+	}
+
+	okSpec := baseSpec
+	okSpec.PurgeMounts = []string{"/opt/myapp/config/", "myapp-data", "myapp-data"}
+	binds, vols, err := validatePurgeMounts(okSpec)
+	if err != nil {
+		t.Fatalf("expected valid purge mounts, got err=%v", err)
+	}
+	if len(binds) != 1 || binds[0] != "/opt/myapp/config" || len(vols) != 1 || vols[0] != "myapp-data" {
+		t.Fatalf("unexpected binds=%v vols=%v", binds, vols)
+	}
+
+	for _, badSrc := range []string{"/opt/myapp/ro", "/opt/unmatched", "/opt/panel"} {
+		s := baseSpec
+		s.PurgeMounts = []string{badSrc}
+		if _, _, err := validatePurgeMounts(s); err == nil {
+			t.Fatalf("expected error purging mount %q", badSrc)
+		}
 	}
 }

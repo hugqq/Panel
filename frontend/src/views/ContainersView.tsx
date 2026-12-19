@@ -146,6 +146,49 @@ interface ContainerSpec {
     name: string
     maximum_retry_count?: number
   }
+  purge_mounts?: string[]
+}
+
+const BLOCKED_PURGE_ROOTS = new Set([
+  '/',
+  '/bin',
+  '/boot',
+  '/dev',
+  '/etc',
+  '/home',
+  '/lib',
+  '/lib64',
+  '/opt',
+  '/proc',
+  '/root',
+  '/run',
+  '/sbin',
+  '/sys',
+  '/tmp',
+  '/usr',
+  '/var',
+  '/var/lib',
+  '/var/run',
+  '/opt/panel',
+  '/var/lib/panel',
+  '/media',
+  '/mnt',
+  '/srv',
+  '/data',
+])
+
+function isPurgeableMount(m: ContainerMountSpec): boolean {
+  const src = (m.source || '').trim()
+  const tgt = (m.target || '').trim()
+  if (!src || !tgt || m.read_only) return false
+  if (src.startsWith('/var/run/docker.sock') || src.startsWith('/etc/localtime') || src.startsWith('/etc/timezone')) {
+    return false
+  }
+  if (src.startsWith('/')) {
+    const clean = src.length > 1 ? src.replace(/\/+$/, '') : src
+    return !BLOCKED_PURGE_ROOTS.has(clean)
+  }
+  return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(src)
 }
 
 interface ContainerInspectResp {
@@ -324,6 +367,8 @@ export function ContainersView({
   const [cEnvLines, setCEnvLines] = useState('')
   const [cLabelsLines, setCLabelsLines] = useState('')
   const [cRestart, setCRestart] = useState('unless-stopped')
+  const [cPurgeMounts, setCPurgeMounts] = useState<string[]>([])
+  const [composePurge, setComposePurge] = useState(false)
 
   // Logs & Exec & Confirm & Mirrors
   const [logsModal, setLogsModal] = useState<{ title: string; text: string; containerId?: string } | null>(null)
@@ -336,6 +381,7 @@ export function ContainersView({
   const [appInstTpl, setAppInstTpl] = useState<AppTemplate | null>(null)
   const [appInstName, setAppInstName] = useState('')
   const [appInstEnv, setAppInstEnv] = useState('TZ=Asia/Shanghai\n')
+  const [appInstPurge, setAppInstPurge] = useState(false)
   const [mirrorsOpen, setMirrorsOpen] = useState(false)
   const [mirrorsText, setMirrorsText] = useState('')
 
@@ -433,6 +479,7 @@ export function ContainersView({
     setCEnvLines('')
     setCLabelsLines('')
     setCRestart('unless-stopped')
+    setCPurgeMounts([])
     setEditWasAutoRemove(false)
   }
 
@@ -528,11 +575,25 @@ export function ContainersView({
     }
   }
 
+  const getPurgeableMounts = (): ContainerMountSpec[] => {
+    const seen = new Set<string>()
+    const out: ContainerMountSpec[] = []
+    for (const m of cMounts) {
+      const src = (m.source || '').trim()
+      if (!isPurgeableMount(m) || seen.has(src)) continue
+      seen.add(src)
+      out.push({ ...m, source: src, target: (m.target || '').trim() })
+    }
+    return out
+  }
+
   const submitContainer = async () => {
     if (!cImage.trim()) {
       toast(t('镜像名称不能为空', 'Image name is required'), true)
       return
     }
+    const purgeableSources = new Set(getPurgeableMounts().map((m) => m.source))
+    const selectedPurge = modalMode === 'edit' ? cPurgeMounts.filter((s) => purgeableSources.has(s)) : []
     const payload: ContainerSpec = {
       name: cName.trim(),
       image: cImage.trim(),
@@ -560,35 +621,54 @@ export function ContainersView({
         .filter(Boolean),
       labels: linesToLabels(cLabelsLines),
       restart_policy: { name: cRestart, maximum_retry_count: cRestart === 'on-failure' ? 3 : 0 },
+      ...(selectedPurge.length > 0 ? { purge_mounts: selectedPurge } : {}),
     }
-    setSubmittingContainer(true)
-    try {
-      if (modalMode === 'edit' && editTarget) {
-        await api(`/api/v1/docker/containers/${encodeURIComponent(editTarget.id)}`, {
-          method: 'PUT',
-          confirm: true,
-          body: JSON.stringify(payload),
-        })
-        toast(t('容器已更新并重启', 'Container updated and restarted'))
-      } else {
-        await api('/api/v1/docker/containers', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        })
-        toast(
-          modalMode === 'clone'
-            ? t('已复用配置创建并启动容器', 'Container cloned and started')
-            : t('容器已创建并启动', 'Container created and started'),
-        )
+    const doSubmit = async () => {
+      setSubmittingContainer(true)
+      try {
+        if (modalMode === 'edit' && editTarget) {
+          await api(`/api/v1/docker/containers/${encodeURIComponent(editTarget.id)}`, {
+            method: 'PUT',
+            confirm: true,
+            body: JSON.stringify(payload),
+          })
+          toast(t('容器已更新并重启', 'Container updated and restarted'))
+        } else {
+          await api('/api/v1/docker/containers', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          })
+          toast(
+            modalMode === 'clone'
+              ? t('已复用配置创建并启动容器', 'Container cloned and started')
+              : t('容器已创建并启动', 'Container created and started'),
+          )
+        }
+        setCreateOpen(false)
+        setEditTarget(null)
+        setCPurgeMounts([])
+        load()
+      } catch {
+        // handled by api() error toast
+      } finally {
+        setSubmittingContainer(false)
       }
-      setCreateOpen(false)
-      setEditTarget(null)
-      load()
-    } catch {
-      // handled by api() error toast
-    } finally {
-      setSubmittingContainer(false)
     }
+    if (selectedPurge.length > 0) {
+      confirm({
+        title: t('确认清空挂载数据并重建容器', 'Purge Mounts & Recreate'),
+        message: t(
+          '将在重建前永久清空以下映射目录或删除命名卷，且无法回滚旧数据：{items}',
+          'This will permanently wipe the following mapped directories/volumes before recreating (no rollback): {items}',
+          { items: selectedPurge.join('、') },
+        ),
+        danger: true,
+        confirmText: t('确认清空并重建', 'Purge & Recreate'),
+        onConfirm: doSubmit,
+      })
+      return
+    }
+    await doSubmit()
   }
 
   const openLogs = (c: ContainerItem) => {
@@ -659,13 +739,21 @@ export function ContainersView({
       skin === 'black' ? { background: '#09090b', foreground: '#fafafa' } : { background: '#ffffff', foreground: '#09090b', cursor: '#09090b' }
   }, [skin])
 
-  const runComposeAction = async (action: 'up' | 'pull' | 'down' | 'save') => {
+  const runComposeAction = async (action: 'up' | 'pull' | 'down' | 'save', purgeData = false) => {
     try {
       const res = await api<{ output: string }>('/api/v1/docker/stacks', {
         method: 'POST',
-        body: JSON.stringify({ name: stackName.trim(), compose_yaml: composeYaml, env: envText, action }),
+        confirm: purgeData,
+        body: JSON.stringify({
+          name: stackName.trim(),
+          compose_yaml: composeYaml,
+          env: envText,
+          action,
+          ...(purgeData ? { purge_data: true } : {}),
+        }),
       })
       toast(`Stack ${stackName}: ${action} ${t('完成', 'completed')}`)
+      if (purgeData) setComposePurge(false)
       if (res?.output) setLogsModal({ title: `Compose · ${stackName}`, text: res.output })
       load()
     } catch (e) {
@@ -913,6 +1001,7 @@ export function ContainersView({
                         setAppInstTpl(tpl)
                         setAppInstName(`${tpl.slug}-1`)
                         setAppInstEnv('TZ=Asia/Shanghai\n')
+                        setAppInstPurge(false)
                       }}
                     >
                       {t('部署', 'Deploy')}
@@ -963,8 +1052,34 @@ export function ContainersView({
                     />
                   </div>
                   {!isViewer && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button size="sm" variant="primary" className="mono" onPress={() => runComposeAction('up')}>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <HeroCheckbox
+                        checked={composePurge}
+                        onChange={setComposePurge}
+                        label={<span className="text-[11px]">{t('清空数据重装', 'Purge & up')}</span>}
+                      />
+                      <Button
+                        size="sm"
+                        variant={composePurge ? 'danger' : 'primary'}
+                        className="mono"
+                        onPress={() => {
+                          if (composePurge) {
+                            confirm({
+                              title: t('确认清空数据并重新部署编排', 'Purge Stack Data & Redeploy'),
+                              message: t(
+                                '将对编排 {name} 执行 docker compose down -v 并删除工作目录内除 docker-compose.yml / .env 外的残留数据文件，然后重新启动。此操作不可恢复。',
+                                'This will run docker compose down -v for stack {name} and remove residual data files in its workDir (keeping docker-compose.yml and .env), then start fresh.',
+                                { name: stackName },
+                              ),
+                              danger: true,
+                              confirmText: t('确认清空并启动', 'Purge & Up'),
+                              onConfirm: () => runComposeAction('up', true),
+                            })
+                            return
+                          }
+                          void runComposeAction('up', false)
+                        }}
+                      >
                         up -d
                       </Button>
                       <Button size="sm" variant="outline" className="mono" onPress={() => runComposeAction('pull')}>
@@ -1607,13 +1722,65 @@ export function ContainersView({
               />
             )}
 
+            {modalMode === 'edit' && (() => {
+              const purgeable = getPurgeableMounts()
+              if (purgeable.length === 0) return null
+              const activeCount = purgeable.filter((m) => cPurgeMounts.includes(m.source)).length
+              return (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-[11px]">
+                  <div className="text-amber-700 dark:text-amber-400 leading-relaxed">
+                    {t(
+                      '勾选后将在重建前清空对应目录内所有文件或删除命名卷，且无法回滚旧数据。',
+                      'Checked directories will have all files wiped (or named volumes removed) before recreating, with no rollback.',
+                    )}
+                  </div>
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                    {purgeable.map((m) => (
+                      <HeroCheckbox
+                        key={m.source}
+                        checked={cPurgeMounts.includes(m.source)}
+                        onChange={(checked) =>
+                          setCPurgeMounts((prev) =>
+                            checked ? [...prev.filter((x) => x !== m.source), m.source] : prev.filter((x) => x !== m.source),
+                          )
+                        }
+                        label={
+                          <span className="mono text-[11px]">
+                            {m.source} → {m.target}
+                          </span>
+                        }
+                      />
+                    ))}
+                  </div>
+                  {activeCount > 0 && (
+                    <div className="text-red-600 dark:text-red-400 font-medium">
+                      {t('已选择清空 {n} 个挂载源', 'Selected {n} mount(s) to purge', { n: activeCount })}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
+
             <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
               <Button size="sm" variant="outline" isDisabled={submittingContainer} onPress={() => setCreateOpen(false)}>
                 {t('取消')}
               </Button>
-              <Button size="sm" variant="primary" isDisabled={submittingContainer} onPress={submitContainer}>
+              <Button
+                size="sm"
+                variant={
+                  modalMode === 'edit' && getPurgeableMounts().some((m) => cPurgeMounts.includes(m.source))
+                    ? 'danger'
+                    : 'primary'
+                }
+                isDisabled={submittingContainer}
+                onPress={submitContainer}
+              >
                 {submittingContainer && <Spinner size="sm" color="current" />}
-                {modalMode === 'edit' ? t('保存并重启', 'Save & Restart') : t('确认创建', 'Create')}
+                {modalMode === 'edit'
+                  ? getPurgeableMounts().some((m) => cPurgeMounts.includes(m.source))
+                    ? t('清空数据并重建', 'Purge & Recreate')
+                    : t('保存并重启', 'Save & Restart')
+                  : t('确认创建', 'Create')}
               </Button>
             </div>
           </div>
@@ -1921,25 +2088,56 @@ export function ContainersView({
               <Label className="block text-[11px] text-[var(--text-muted)] mb-1">{t('环境变量 (.env)', 'Environment (.env)')}</Label>
               <TextArea spellCheck={false} className="mono w-full min-h-[110px] text-[12px]" value={appInstEnv} onChange={(e) => setAppInstEnv(e.target.value)} />
             </div>
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px]">
+              <HeroCheckbox
+                checked={appInstPurge}
+                onChange={setAppInstPurge}
+                label={t(
+                  '部署前清空同名编排的旧数据卷与工作目录残留',
+                  'Purge existing data volumes and residual files for a stack with the same name',
+                )}
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onPress={() => setAppInstTpl(null)}>{t('取消')}</Button>
               <Button
                 size="sm"
-                variant="primary"
+                variant={appInstPurge ? 'danger' : 'primary'}
                 onPress={async () => {
-                  await api('/api/v1/apps/install', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      slug: appInstTpl.slug,
-                      name: appInstName.trim() || `${appInstTpl.slug}-1`,
-                      env: appInstEnv,
-                    }),
-                  })
-                  toast(t('已发起 {name} 部署任务', 'Deployment started for {name}', { name: appInstTpl.name }))
-                  setAppInstTpl(null)
+                  const targetName = appInstName.trim() || `${appInstTpl.slug}-1`
+                  const doInstallApp = async () => {
+                    await api('/api/v1/apps/install', {
+                      method: 'POST',
+                      confirm: appInstPurge,
+                      body: JSON.stringify({
+                        slug: appInstTpl.slug,
+                        name: targetName,
+                        env: appInstEnv,
+                        ...(appInstPurge ? { purge_data: true } : {}),
+                      }),
+                    })
+                    toast(t('已发起 {name} 部署任务', 'Deployment started for {name}', { name: appInstTpl.name }))
+                    setAppInstTpl(null)
+                    setAppInstPurge(false)
+                  }
+                  if (appInstPurge) {
+                    confirm({
+                      title: t('确认清空旧数据并部署应用', 'Purge Old Data & Deploy App'),
+                      message: t(
+                        '将对同名编排 {name} 执行 docker compose down -v 并删除工作目录内除 docker-compose.yml / .env 外的残留数据文件（不可恢复）。',
+                        'This will run docker compose down -v and wipe residual data files for stack {name} before deploying.',
+                        { name: targetName },
+                      ),
+                      danger: true,
+                      confirmText: t('确认清空并部署', 'Purge & Deploy'),
+                      onConfirm: doInstallApp,
+                    })
+                    return
+                  }
+                  await doInstallApp()
                 }}
               >
-                {t('确认部署', 'Deploy')}
+                {appInstPurge ? t('清空数据并部署', 'Purge & Deploy') : t('确认部署', 'Deploy')}
               </Button>
             </div>
           </div>

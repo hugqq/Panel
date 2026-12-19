@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Chip, Input, Label, TextArea } from '@heroui/react'
-import { api, copyText, fmtTime, getCached } from '../lib/api'
+import { api, copyText, fmtBytes, fmtTime, getCached } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { navigateTo, useHashTab } from '../lib/nav'
 import { QrCodeSvg } from '../components/QrCodeSvg'
 import {
+  AutoScrollPre,
   ConfirmDialog,
   HeroCheckbox,
+  HeroProgress,
   HeroSelect,
   HeroTabs,
   Modal,
@@ -68,6 +70,22 @@ interface PanelTLSStatus {
   auto_renew_enabled?: boolean
   panel_https_cert_id: string
 }
+
+interface SystemUpdateStatus {
+  id: string
+  mode: string
+  status: 'idle' | 'uploading' | 'running' | 'restarting' | 'done' | 'failed'
+  target: string
+  progress: number
+  stage: string
+  log: string
+  version?: string
+  build_time?: string
+  started_at?: number
+  finished_at?: number
+}
+
+const ACTIVE_UPDATE_STORAGE_KEY = 'panel:active-update-id'
 
 export function SettingsView({
   toast,
@@ -134,6 +152,19 @@ export function SettingsView({
   } | null>(null)
   const [updRepo, setUpdRepo] = useState('hugqq/Panel')
   const [updURL, setUpdURL] = useState('')
+  const [updStatus, setUpdStatus] = useState<SystemUpdateStatus>({
+    id: '',
+    mode: '',
+    status: 'idle',
+    target: '',
+    progress: 0,
+    stage: '',
+    log: '',
+  })
+  const [updLogOpen, setUpdLogOpen] = useState(false)
+  const updPollRef = useRef<number | null>(null)
+  const updRetryRef = useRef(0)
+  const updRestartLoggedRef = useRef(false)
   const [uninstallModal, setUninstallModal] = useState(false)
   const [keepData, setKeepData] = useState(false)
   const [uninstallText, setUninstallText] = useState('')
@@ -209,6 +240,231 @@ export function SettingsView({
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const stopUpdatePolling = () => {
+    if (updPollRef.current !== null) {
+      window.clearInterval(updPollRef.current)
+      updPollRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopUpdatePolling()
+    }
+  }, [])
+
+  const pollUpdateOnce = async () => {
+    try {
+      const res = await api<SystemUpdateStatus>('/api/v1/system/update/status', {
+        nodeId: 'local',
+        silentError: true,
+      })
+      updRetryRef.current = 0
+      updRestartLoggedRef.current = false
+      setUpdStatus(res)
+      if (res.status === 'done') {
+        stopUpdatePolling()
+        try {
+          sessionStorage.removeItem(ACTIVE_UPDATE_STORAGE_KEY)
+        } catch {
+          // ignore storage errors
+        }
+        setSysVer((prev) => {
+          const next = prev
+            ? {
+                ...prev,
+                version: res.version || prev.version,
+                build_time: res.build_time || prev.build_time,
+              }
+            : prev
+          if (next) {
+            window.dispatchEvent(new CustomEvent('panel:version-updated', { detail: next }))
+          }
+          return next
+        })
+        toast(t('面板更新完成', 'Panel update completed'))
+      } else if (res.status === 'failed') {
+        stopUpdatePolling()
+        try {
+          sessionStorage.removeItem(ACTIVE_UPDATE_STORAGE_KEY)
+        } catch {
+          // ignore storage errors
+        }
+        toast(res.stage || t('面板更新失败', 'Panel update failed'), true)
+      } else if (res.status === 'idle') {
+        stopUpdatePolling()
+        try {
+          sessionStorage.removeItem(ACTIVE_UPDATE_STORAGE_KEY)
+        } catch {
+          // ignore storage errors
+        }
+      }
+    } catch {
+      updRetryRef.current += 1
+      if (updRetryRef.current > 60) {
+        stopUpdatePolling()
+        try {
+          sessionStorage.removeItem(ACTIVE_UPDATE_STORAGE_KEY)
+        } catch {
+          // ignore storage errors
+        }
+        setUpdStatus((prev) => ({
+          ...prev,
+          status: 'failed',
+          progress: 100,
+          stage: t('等待服务重启超时，请检查 SSH 或服务日志', 'Timed out waiting for server restart'),
+          log: `${prev.log}${prev.log.endsWith('\n') || !prev.log ? '' : '\n'}[Panel] timed out waiting for server to come back online.\n`,
+        }))
+        toast(t('等待服务重启超时', 'Timed out waiting for server restart'), true)
+        return
+      }
+      const needRestartLine = !updRestartLoggedRef.current
+      updRestartLoggedRef.current = true
+      setUpdStatus((prev) => ({
+        ...prev,
+        status: 'restarting',
+        progress: Math.max(prev.progress, 78),
+        stage: t('正在等待 panel-server 重启恢复...', 'Waiting for panel-server to restart...'),
+        log: needRestartLine
+          ? `${prev.log}${prev.log.endsWith('\n') || !prev.log ? '' : '\n'}[Panel] waiting for server to come back online...\n`
+          : prev.log,
+      }))
+    }
+  }
+
+  const startUpdatePolling = () => {
+    stopUpdatePolling()
+    updRetryRef.current = 0
+    updRestartLoggedRef.current = false
+    setUpdLogOpen(true)
+    void pollUpdateOnce()
+    updPollRef.current = window.setInterval(() => {
+      void pollUpdateOnce()
+    }, 1500)
+  }
+
+  useEffect(() => {
+    if (tab !== 'about' || isViewer) return
+    let activeId = ''
+    try {
+      activeId = sessionStorage.getItem(ACTIVE_UPDATE_STORAGE_KEY) || ''
+    } catch {
+      activeId = ''
+    }
+    void api<SystemUpdateStatus>('/api/v1/system/update/status', {
+      nodeId: 'local',
+      silentError: true,
+    })
+      .then((res) => {
+        if (!res) return
+        setUpdStatus(res)
+        if (res.status === 'running') {
+          startUpdatePolling()
+        } else if (activeId && res.id === activeId && (res.status === 'done' || res.status === 'failed')) {
+          setUpdLogOpen(true)
+          try {
+            sessionStorage.removeItem(ACTIVE_UPDATE_STORAGE_KEY)
+          } catch {
+            // ignore storage errors
+          }
+        }
+      })
+      .catch(() => {
+        if (activeId) {
+          startUpdatePolling()
+        }
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, isViewer])
+
+  const isUpdating = updStatus.status === 'uploading' || updStatus.status === 'running' || updStatus.status === 'restarting'
+
+  const uploadOfflineBinary = (file: File) => {
+    const fd = new FormData()
+    fd.append('binary', file)
+    setUpdLogOpen(true)
+    setUpdStatus({
+      id: '',
+      mode: 'offline',
+      status: 'uploading',
+      target: file.name,
+      progress: 0,
+      stage: t('正在上传离线安装包 ({size})...', 'Uploading offline package ({size})...', { size: fmtBytes(file.size) }),
+      log: `[Panel] Uploading ${file.name} (${fmtBytes(file.size)})...\n`,
+    })
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/v1/system/update/upload', true)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('X-Confirm-Action', 'true')
+    xhr.setRequestHeader('X-Node-ID', 'local')
+    xhr.setRequestHeader('X-Requested-With', 'Panel')
+    xhr.upload.onprogress = (ev) => {
+      if (!ev.lengthComputable || ev.total <= 0) return
+      const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100))
+      const mapped = Math.min(60, Math.round(pct * 0.6))
+      setUpdStatus((prev) => ({
+        ...prev,
+        status: 'uploading',
+        progress: mapped,
+        stage: t('正在上传离线安装包 ({pct}%) · {loaded}/{total}', 'Uploading ({pct}%) · {loaded}/{total}', {
+          pct,
+          loaded: fmtBytes(ev.loaded),
+          total: fmtBytes(ev.total),
+        }),
+      }))
+    }
+    xhr.onload = () => {
+      let body: { code?: number; message?: string; data?: { id?: string; message?: string } } | null = null
+      try {
+        body = JSON.parse(xhr.responseText || '{}')
+      } catch {
+        body = null
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && (!body || body.code === 0 || body.code === undefined)) {
+        const updId = body?.data?.id || ''
+        if (updId) {
+          try {
+            sessionStorage.setItem(ACTIVE_UPDATE_STORAGE_KEY, updId)
+          } catch {
+            // ignore storage errors
+          }
+        }
+        setUpdStatus((prev) => ({
+          ...prev,
+          id: updId,
+          status: 'running',
+          progress: 65,
+          stage: t('上传完成，正在校验并重启服务...', 'Uploaded; verifying and restarting...'),
+          log: `${prev.log}[Panel] Upload complete. Verifying binary & restarting panel-server...\n`,
+        }))
+        toast(body?.data?.message || t('离线更新已写入并重启', 'Offline binary uploaded; restarting'))
+        startUpdatePolling()
+      } else {
+        const errMsg = body?.message || xhr.statusText || t('离线更新上传失败', 'Offline upload failed')
+        setUpdStatus((prev) => ({
+          ...prev,
+          status: 'failed',
+          progress: 100,
+          stage: errMsg,
+          log: `${prev.log}[Panel] Upload failed: ${errMsg}\n`,
+        }))
+        toast(errMsg, true)
+      }
+    }
+    xhr.onerror = () => {
+      const errMsg = t('上传过程中网络中断', 'Network error during upload')
+      setUpdStatus((prev) => ({
+        ...prev,
+        status: 'failed',
+        progress: 100,
+        stage: errMsg,
+        log: `${prev.log}[Panel] ${errMsg}\n`,
+      }))
+      toast(errMsg, true)
+    }
+    xhr.send(fd)
+  }
 
   const saveSettings = async (patch: Record<string, string>) => {
     await api('/api/v1/settings', { method: 'PUT', body: JSON.stringify(patch) })
@@ -1199,39 +1455,105 @@ export function SettingsView({
               <Input className="mono h-8 w-full" placeholder={t('或自定义二进制 / .gz 直链 URL (可选)', 'Custom binary / .gz URL (optional)')} value={updURL} onChange={(e) => setUpdURL(e.target.value)} />
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
                 variant="primary"
+                isDisabled={isUpdating}
                 onPress={async () => {
-                  const res = await api<{ message: string }>('/api/v1/system/update', {
-                    method: 'POST',
-                    confirm: true,
-                    body: JSON.stringify({ repo: updRepo.trim(), url: updURL.trim() }),
-                  })
-                  toast(res.message || t('已触发后台一键更新', 'Online update triggered'))
+                  try {
+                    const res = await api<{ id?: string; message: string }>('/api/v1/system/update', {
+                      method: 'POST',
+                      confirm: true,
+                      nodeId: 'local',
+                      body: JSON.stringify({ repo: updRepo.trim(), url: updURL.trim() }),
+                    })
+                    if (res.id) {
+                      try {
+                        sessionStorage.setItem(ACTIVE_UPDATE_STORAGE_KEY, res.id)
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }
+                    setUpdStatus({
+                      id: res.id || '',
+                      mode: 'online',
+                      status: 'running',
+                      target: updURL.trim() || updRepo.trim(),
+                      progress: 12,
+                      stage: t('正在初始化更新任务...', 'Initializing update...'),
+                      log: `[Panel] Online update requested (${updURL.trim() || updRepo.trim()})...\n`,
+                    })
+                    toast(res.message || t('已触发后台一键更新', 'Online update triggered'))
+                    startUpdatePolling()
+                  } catch {
+                    // api() already shows error toast
+                  }
                 }}
               >
                 {t('一键在线更新', 'Online Update')}
               </Button>
-              <Button size="sm" variant="outline" onPress={() => updateUploadRef.current?.click()}>
+              <Button
+                size="sm"
+                variant="outline"
+                isDisabled={isUpdating}
+                onPress={() => updateUploadRef.current?.click()}
+              >
                 {t('上传二进制离线更新', 'Upload Offline Binary')}
               </Button>
+              {!updLogOpen && !isUpdating && (updStatus.status === 'done' || updStatus.status === 'failed') && (
+                <Button size="sm" variant="ghost" onPress={() => setUpdLogOpen(true)}>
+                  {t('查看上次更新日志', 'View Last Update Log')}
+                </Button>
+              )}
               <input
                 ref={updateUploadRef}
                 type="file"
                 className="hidden"
-                onChange={async (e) => {
+                onChange={(e) => {
                   const f = e.target.files?.[0]
                   if (!f) return
-                  const fd = new FormData()
-                  fd.append('binary', f)
-                  const res = await api<{ message: string }>('/api/v1/system/update/upload', { method: 'POST', body: fd, confirm: true })
-                  toast(res.message || t('离线更新已写入并重启', 'Offline binary uploaded; restarting'))
+                  uploadOfflineBinary(f)
                   e.target.value = ''
                 }}
               />
             </div>
+
+            {(updLogOpen || isUpdating) && (
+              <div className="panel-surface rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <StatusDot
+                      ok={updStatus.status === 'done'}
+                      warn={updStatus.status === 'failed' || updStatus.status === 'restarting'}
+                    />
+                    <span className="text-[12px] font-medium truncate">
+                      {updStatus.stage ||
+                        (isUpdating
+                          ? t('正在执行更新...', 'Updating...')
+                          : updStatus.status === 'done'
+                            ? t('更新完成', 'Update completed')
+                            : t('更新失败', 'Update failed'))}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="mono text-[11px] text-[var(--text-muted)]">{Math.round(updStatus.progress)}%</span>
+                    {updStatus.status === 'done' && (
+                      <Button size="sm" variant="outline" onPress={() => window.location.reload()}>
+                        {t('刷新页面', 'Reload')}
+                      </Button>
+                    )}
+                    {!isUpdating && (
+                      <Button size="sm" variant="ghost" onPress={() => setUpdLogOpen(false)}>
+                        {t('收起', 'Hide')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <HeroProgress value={updStatus.progress} ariaLabel={t('系统更新进度', 'System update progress')} />
+                <AutoScrollPre text={updStatus.log || t('等待日志输出...', 'Waiting for log output...')} className="h-48" />
+              </div>
+            )}
 
             <div className="border-t border-[var(--border)] pt-4 flex items-center justify-between gap-2">
               <div className="text-[11px] text-[var(--text-muted)]">
