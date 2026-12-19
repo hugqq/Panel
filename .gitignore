@@ -1,0 +1,19 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/release/
+/data/
+*.exe
+*.gz
+*.db
+*.db-wal
+*.db-shm
+vault.key
+master.key
+init_admin.txt
+
+# Frontend deps & OS files
+/frontend/node_modules/
+/frontend/dist/
+.DS_Store
+Thumbs.db

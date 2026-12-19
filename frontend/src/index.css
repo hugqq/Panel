@@ -1,0 +1,393 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@import "@xterm/xterm/css/xterm.css";
+
+:root,
+html[data-skin="white"] {
+  --bg: #f6f7f9;
+  --bg-elevated: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --surface-hover: #f4f4f5;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text: #09090b;
+  --text-muted: #52525b;
+  --text-subtle: #a1a1aa;
+  --accent-bg: #09090b;
+  --accent-fg: #ffffff;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --danger-text: #b91c1c;
+
+  /* HeroUI v3 Light Monochrome Overrides */
+  --background: #f6f7f9;
+  --foreground: #09090b;
+  --surface: #ffffff;
+  --surface-foreground: #09090b;
+  --surface-secondary: #f4f4f5;
+  --surface-secondary-foreground: #09090b;
+  --surface-tertiary: #ececef;
+  --overlay: #ffffff;
+  --overlay-foreground: #09090b;
+  --default: #f4f4f5;
+  --default-foreground: #09090b;
+  --accent: #09090b;
+  --accent-foreground: #ffffff;
+  --separator: #e4e4e7;
+  --focus: #09090b;
+  --radius: 0.625rem;
+  --field-background: #ffffff;
+  --field-foreground: #09090b;
+  --field-border: #e4e4e7;
+  --field-border-width: 1px;
+  color-scheme: light;
+}
+
+html.dark,
+html[data-skin="black"] {
+  --bg: #000000;
+  --bg-elevated: #0a0a0c;
+  --surface: #0a0a0c;
+  --surface-2: #141418;
+  --surface-hover: #18181d;
+  --border: #232329;
+  --border-strong: #3a3a44;
+  --text: #fafafa;
+  --text-muted: #a1a1aa;
+  --text-subtle: #71717a;
+  --accent-bg: #fafafa;
+  --accent-fg: #09090b;
+  --danger-bg: #2a0a0a;
+  --danger-border: #7f1d1d;
+  --danger-text: #fca5a5;
+
+  /* HeroUI v3 Dark Monochrome Overrides */
+  --background: #000000;
+  --foreground: #fafafa;
+  --surface: #0a0a0c;
+  --surface-foreground: #fafafa;
+  --surface-secondary: #141418;
+  --surface-secondary-foreground: #fafafa;
+  --surface-tertiary: #1c1c22;
+  --overlay: #0c0c0f;
+  --overlay-foreground: #fafafa;
+  --default: #18181c;
+  --default-foreground: #fafafa;
+  --accent: #fafafa;
+  --accent-foreground: #09090b;
+  --separator: #232329;
+  --focus: #fafafa;
+  --field-background: #0c0c0f;
+  --field-foreground: #fafafa;
+  --field-border: #27272e;
+  --field-border-width: 1px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+.bg-dot-grid {
+  background-image: radial-gradient(var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.panel-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px rgba(0, 0, 0, 0.025);
+}
+
+html.dark .panel-card {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.panel-surface {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.panel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: background-color 0.14s, border-color 0.14s, transform 0.08s, opacity 0.14s;
+}
+
+.panel-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.panel-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.panel-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.panel-btn-primary {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+  border-color: var(--accent-bg);
+}
+
+.panel-btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+}
+
+.panel-btn-sm {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.panel-input,
+.panel-select,
+.panel-textarea {
+  width: 100%;
+  background: var(--field-background);
+  color: var(--field-foreground);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+
+.panel-input,
+.panel-select {
+  height: 32px;
+}
+
+.panel-select {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-textarea {
+  min-height: 100px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.panel-input:focus,
+.panel-select:focus,
+.panel-textarea:focus {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.panel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.panel-table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.panel-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.panel-table tr:last-child td {
+  border-bottom: none;
+}
+
+.panel-table tbody tr {
+  transition: background-color 0.1s;
+}
+
+.panel-table tbody tr:hover td {
+  background: var(--surface-hover);
+}
+
+.panel-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.panel-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+.panel-tab {
+  height: 27px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.14s, color 0.14s, box-shadow 0.14s;
+}
+
+.panel-tab:hover {
+  color: var(--text);
+}
+
+.panel-tab.active {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+@media (max-width: 639px) {
+  .panel-table th,
+  .panel-table td {
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+  .panel-btn {
+    min-height: 34px;
+  }
+  .panel-tab {
+    padding: 0 10px;
+    font-size: 11px;
+  }
+}
+
+.panel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-panel {
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  width: 100%;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+}
+
+.term-log-box {
+  background: #0b0b0e;
+  color: #e4e4e7;
+  border: 1px solid #27272a;
+  border-radius: 9px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
