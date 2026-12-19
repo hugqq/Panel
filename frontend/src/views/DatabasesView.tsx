@@ -194,6 +194,7 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
   const [newDbName, setNewDbName] = useState('')
   const [newDbUser, setNewDbUser] = useState('')
   const [newDbPass, setNewDbPass] = useState('')
+  const [revealedDbPw, setRevealedDbPw] = useState<Record<string, string>>({})
   const [redisData, setRedisData] = useState<{ dbsize: string; keys: string[]; memory: string } | null>(null)
   const [redisPattern, setRedisPattern] = useState('*')
 
@@ -983,8 +984,11 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
       {manageServer && (
         <Modal
           title={`${manageServer.engine === 'redis' ? t('Redis Key 查看器', 'Redis Keys') : t('数据库与用户管理', 'Databases & Users')} · ${manageServer.name}`}
-          onClose={() => setManageServer(null)}
-          widthClass="max-w-xl"
+          onClose={() => {
+            setManageServer(null)
+            setRevealedDbPw({})
+          }}
+          widthClass="max-w-3xl"
         >
           {manageServer.engine === 'redis' ? (
             <div className="space-y-3">
@@ -1027,11 +1031,22 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
                     size="sm"
                     variant="primary"
                     onPress={async () => {
-                      await api(`/api/v1/databases/servers/${manageServer.id}/dbs`, {
-                        method: 'POST',
-                        body: JSON.stringify({ db_name: newDbName.trim(), username: newDbUser.trim(), password: newDbPass }),
-                      })
-                      toast(t('已创建数据库 {name}', 'Created database {name}', { name: newDbName }))
+                      const usedAuto = !newDbPass
+                      const created = await api<{ id: string; db_name: string; password?: string }>(
+                        `/api/v1/databases/servers/${manageServer.id}/dbs`,
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({ db_name: newDbName.trim(), username: newDbUser.trim(), password: newDbPass }),
+                        },
+                      )
+                      if (created?.password) {
+                        setRevealedDbPw((prev) => ({ ...prev, [created.db_name]: created.password! }))
+                      }
+                      toast(
+                        usedAuto && created?.password
+                          ? t('已创建数据库 {name}，已显示自动生成的密码', 'Created {name}, auto-generated password shown', { name: created.db_name || newDbName })
+                          : t('已创建数据库 {name}', 'Created database {name}', { name: created?.db_name || newDbName }),
+                      )
                       setNewDbName('')
                       setNewDbUser('')
                       setNewDbPass('')
@@ -1051,6 +1066,7 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
                     <tr>
                       <th>{t('库名', 'DB Name')}</th>
                       <th>{t('所属用户', 'Owner')}</th>
+                      {!isViewer && <th>{t('密码', 'Password')}</th>}
                       <th>{t('字符集', 'Charset')}</th>
                       <th>{t('创建时间')}</th>
                       <th className="text-right">{t('操作')}</th>
@@ -1059,33 +1075,87 @@ export function DatabasesView({ toast, role = 'admin' }: { toast: (m: string, er
                   <tbody>
                     {dbList.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="text-center text-[var(--text-subtle)] py-4">
+                        <td colSpan={isViewer ? 5 : 6} className="text-center text-[var(--text-subtle)] py-4">
                           {t('暂无业务库记录', 'No databases yet')}
                         </td>
                       </tr>
                     )}
-                    {dbList.map((d) => (
-                      <tr key={d.id}>
-                        <td className="mono font-medium">{d.db_name}</td>
-                        <td className="mono">{d.username}</td>
-                        <td className="mono">{d.charset}</td>
-                        <td className="mono text-[var(--text-muted)]">{fmtTime(d.created_at)}</td>
-                        <td className="text-right">
+                    {dbList.map((d) => {
+                      const shownPw = revealedDbPw[d.db_name]
+                      return (
+                        <tr key={d.id}>
+                          <td className="mono font-medium">{d.db_name}</td>
+                          <td className="mono">{d.username}</td>
                           {!isViewer && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onPress={() => {
-                                if (!manageServer) return
-                                setDropDbTarget({ serverId: manageServer.id, dbName: d.db_name })
-                              }}
-                            >
-                              {t('删除库', 'Drop')}
-                            </Button>
+                            <td className="mono text-[11px] whitespace-nowrap">
+                              <code className="select-all">{shownPw ?? '••••••••'}</code>
+                            </td>
                           )}
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="mono">{d.charset}</td>
+                          <td className="mono text-[var(--text-muted)] whitespace-nowrap">{fmtTime(d.created_at)}</td>
+                          <td className="text-right whitespace-nowrap">
+                            {!isViewer && (
+                              <div className="inline-flex items-center gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onPress={async () => {
+                                    if (!manageServer) return
+                                    if (shownPw !== undefined) {
+                                      setRevealedDbPw((prev) => {
+                                        const next = { ...prev }
+                                        delete next[d.db_name]
+                                        return next
+                                      })
+                                      return
+                                    }
+                                    const res = await api<{ password: string }>(
+                                      `/api/v1/databases/servers/${manageServer.id}/dbs/${encodeURIComponent(d.db_name)}/password`,
+                                    )
+                                    setRevealedDbPw((prev) => ({ ...prev, [d.db_name]: res.password }))
+                                  }}
+                                >
+                                  {shownPw !== undefined ? t('隐藏', 'Hide') : t('查看', 'Show')}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onPress={async () => {
+                                    if (!manageServer) return
+                                    let pw = shownPw
+                                    if (!pw) {
+                                      const res = await api<{ password: string }>(
+                                        `/api/v1/databases/servers/${manageServer.id}/dbs/${encodeURIComponent(d.db_name)}/password`,
+                                      )
+                                      pw = res.password
+                                    }
+                                    const ok = await copyText(pw)
+                                    if (ok) {
+                                      toast(t('已复制密码', 'Password copied'))
+                                    } else {
+                                      setRevealedDbPw((prev) => ({ ...prev, [d.db_name]: pw! }))
+                                      toast(t('已显示密码，请手动复制', 'Password revealed, please copy manually'))
+                                    }
+                                  }}
+                                >
+                                  {t('复制密码', 'Copy')}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onPress={() => {
+                                    if (!manageServer) return
+                                    setDropDbTarget({ serverId: manageServer.id, dbName: d.db_name })
+                                  }}
+                                >
+                                  {t('删除库', 'Drop')}
+                                </Button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>

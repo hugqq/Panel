@@ -1024,6 +1024,23 @@ func (s *Server) handleDBDeleteDatabase(w http.ResponseWriter, r *http.Request) 
 	auth.WriteJSON(w, 200, 0, nil, "ok")
 }
 
+func (s *Server) handleDBRevealDatabasePassword(w http.ResponseWriter, r *http.Request) {
+	if p, ok := auth.GetPrincipal(r); (ok && p.IsViewer()) || strings.EqualFold(r.Header.Get("X-Panel-Role"), "viewer") {
+		auth.WriteJSON(w, http.StatusForbidden, 40304, nil, "read-only role does not permit viewing database passwords")
+		return
+	}
+	serverID := r.PathValue("id")
+	dbName := r.PathValue("name")
+	pw, err := s.dbm.RevealDatabasePassword(serverID, dbName)
+	if err != nil {
+		auth.WriteJSON(w, 404, 40404, nil, err.Error())
+		return
+	}
+	uid, uname := s.actor(r)
+	s.st.WriteAudit(uid, uname, "security", "local", "databases", "db_reveal_password", serverID+"/"+dbName, s.authSvc.ClientIP(r), r.UserAgent(), 200, 0, "{}")
+	auth.WriteJSON(w, 200, 0, map[string]string{"password": pw}, "ok")
+}
+
 func (s *Server) handleDBRedisInspect(w http.ResponseWriter, r *http.Request) {
 	res, err := s.dbm.RedisInspect(r.PathValue("id"), r.URL.Query().Get("pattern"))
 	if err != nil {

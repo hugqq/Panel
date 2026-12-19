@@ -621,6 +621,7 @@ func (s *Server) registerNodeAPIRoutes(reg func(string, http.HandlerFunc)) {
 	reg("GET /api/v1/databases/servers/{id}/dbs", s.handleDBListDatabases)
 	reg("POST /api/v1/databases/servers/{id}/dbs", s.handleDBCreateDatabase)
 	reg("DELETE /api/v1/databases/servers/{id}/dbs/{name}", s.handleDBDeleteDatabase)
+	reg("GET /api/v1/databases/servers/{id}/dbs/{name}/password", s.handleDBRevealDatabasePassword)
 	reg("GET /api/v1/databases/servers/{id}/redis", s.handleDBRedisInspect)
 	reg("GET /api/v1/databases/servers/{id}/config", s.handleDBGetConfig)
 	reg("PUT /api/v1/databases/servers/{id}/config", s.handleDBUpdateConfig)

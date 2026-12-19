@@ -471,11 +471,27 @@ func (m *Manager) RevealPassword(id string) (string, error) {
 	return m.st.Vault.Decrypt(enc)
 }
 
+func (m *Manager) RevealDatabasePassword(serverID, dbName string) (string, error) {
+	dbName = strings.TrimSpace(dbName)
+	if err := validateDBIdent(dbName); err != nil {
+		return "", err
+	}
+	var enc string
+	if err := m.st.DB.QueryRow(`SELECT COALESCE(password_enc,'') FROM db_databases WHERE server_id=? AND db_name=?`, serverID, dbName).Scan(&enc); err != nil {
+		return "", err
+	}
+	if enc == "" {
+		return "", errors.New("password not stored for this database")
+	}
+	return m.st.Vault.Decrypt(enc)
+}
+
 type DBDatabaseItem struct {
 	ID        string `json:"id"`
 	DBName    string `json:"db_name"`
 	Username  string `json:"username"`
 	Charset   string `json:"charset"`
+	Password  string `json:"password,omitempty"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -610,10 +626,14 @@ func (m *Manager) CreateDatabase(serverID, dbName, dbUser, dbPass string) (DBDat
 	}
 	id := "dbd_" + vault.RandomHex(6)
 	now := time.Now().Unix()
+	charset := "utf8mb4"
+	if eng == "postgresql" {
+		charset = "UTF8"
+	}
 	pwEnc, _ := m.st.Vault.Encrypt(dbPass)
-	_, err := m.st.DB.Exec(`INSERT INTO db_databases(id, server_id, db_name, username, password_enc, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, serverID, dbName, dbUser, pwEnc, now)
-	return DBDatabaseItem{ID: id, DBName: dbName, Username: dbUser, Charset: "utf8mb4", CreatedAt: now}, err
+	_, err := m.st.DB.Exec(`INSERT INTO db_databases(id, server_id, db_name, username, password_enc, charset, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, serverID, dbName, dbUser, pwEnc, charset, now)
+	return DBDatabaseItem{ID: id, DBName: dbName, Username: dbUser, Charset: charset, Password: dbPass, CreatedAt: now}, err
 }
 
 func (m *Manager) DeleteDatabase(serverID, dbName string) error {
