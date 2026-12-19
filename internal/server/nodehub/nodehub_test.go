@@ -116,3 +116,34 @@ func TestRotateNodeTokenAndDisconnectWakeup(t *testing.T) {
 		t.Fatalf("ForwardWithOptions did not wake up promptly on agent disconnect")
 	}
 }
+
+func TestDeleteNodeResetsWGHub(t *testing.T) {
+	dir := t.TempDir()
+	v, err := vault.LoadOrInit(dir)
+	if err != nil {
+		t.Fatalf("vault init: %v", err)
+	}
+	st, err := store.Open(dir, v)
+	if err != nil {
+		t.Fatalf("store open: %v", err)
+	}
+	defer st.Close()
+
+	hub := NewHub(st)
+	id, _, err := hub.CreatePendingNode("wg-hub-edge", "203.0.113.20")
+	if err != nil {
+		t.Fatalf("CreatePendingNode: %v", err)
+	}
+	now := time.Now().Unix()
+	if _, err := st.DB.Exec(`INSERT INTO wg_networks(id, interface_name, cidr, listen_port, hub_node_id, mtu, auto_firewall, enabled, updated_at)
+		VALUES ('wg_1', 'wg0', '10.66.0.0/24', 51820, ?, 1420, 1, 1, ?)`, id, now); err != nil {
+		t.Fatalf("insert wg_network: %v", err)
+	}
+	if err := hub.DeleteNode(id); err != nil {
+		t.Fatalf("DeleteNode referencing wg_networks.hub_node_id failed: %v", err)
+	}
+	var hubID string
+	if err := st.DB.QueryRow(`SELECT hub_node_id FROM wg_networks WHERE id='wg_1'`).Scan(&hubID); err != nil || hubID != "local" {
+		t.Fatalf("expected hub_node_id reset to 'local', got %q (err=%v)", hubID, err)
+	}
+}

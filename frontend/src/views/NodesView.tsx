@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Card, Chip, Input, Label, TextArea } from '@heroui/react'
 import { Server, Terminal } from 'lucide-react'
-import { api, copyText, fmtBps, fmtTime, getCached, setActiveNodeId } from '../lib/api'
+import { api, copyText, fmtBps, fmtTime, getActiveNodeId, getCached, setActiveNodeId } from '../lib/api'
 import { useVisibilityInterval } from '../hooks/useVisibilityInterval'
 import { useI18n } from '../lib/i18n'
 import { useHashTab, navigateTo } from '../lib/nav'
@@ -405,9 +405,19 @@ export function NodesView({
                         {t('编辑', 'Edit')}
                       </Button>
                       {!n.is_local && (
-                        <Button size="sm" variant="outline" onPress={() => setRotateTarget(n)}>
-                          {t('轮换令牌', 'Rotate Token')}
-                        </Button>
+                        <>
+                          <Button size="sm" variant="outline" onPress={() => setRotateTarget(n)}>
+                            {t('轮换令牌', 'Rotate Token')}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-red-600 dark:text-red-400"
+                            onPress={() => setDelNode(n)}
+                          >
+                            {t('删除', 'Delete')}
+                          </Button>
+                        </>
                       )}
                     </>
                   )}
@@ -799,14 +809,21 @@ export function NodesView({
         open={!!delNode}
         danger
         title={t('解绑并吊销节点', 'Unbind & Revoke Node')}
-        message={t('确认删除节点「{name}」并吊销其 mTLS 证书？', 'Confirm removing node "{name}"?', { name: delNode?.name || '' })}
+        message={t('确认删除节点「{name}」并吊销其接入令牌？', 'Confirm removing node "{name}" and revoking its token?', { name: delNode?.name || '' })}
         onCancel={() => setDelNode(null)}
         onConfirm={async () => {
           if (!delNode) return
-          await api(`/api/v1/nodes/${delNode.id}`, { method: 'DELETE', confirm: true, nodeId: 'local' })
+          const removedId = delNode.id
+          await api(`/api/v1/nodes/${removedId}`, { method: 'DELETE', confirm: true, nodeId: 'local' })
           toast(t('节点已解绑', 'Node unbound'))
           setDelNode(null)
-          load()
+          if (getActiveNodeId() === removedId) {
+            setActiveNodeId('local')
+            window.dispatchEvent(new CustomEvent('panel:node-changed', { detail: 'local' }))
+          }
+          load(true)
+          const fresh = await api<NodeOverview[]>('/api/v1/nodes', { nodeId: 'local', silentError: true }).catch(() => null)
+          if (fresh) window.dispatchEvent(new CustomEvent('panel:nodes-updated', { detail: fresh }))
         }}
       />
       <ConfirmDialog

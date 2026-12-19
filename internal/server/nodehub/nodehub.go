@@ -454,6 +454,7 @@ func (h *Hub) DeleteNode(id string) error {
 		delete(h.conns, id)
 	}
 	h.mu.Unlock()
+	_, _ = h.st.DB.Exec(`UPDATE wg_networks SET hub_node_id='local', updated_at=? WHERE hub_node_id=?`, time.Now().Unix(), id)
 	_, err := h.st.DB.Exec(`DELETE FROM nodes WHERE id=?`, id)
 	return err
 }

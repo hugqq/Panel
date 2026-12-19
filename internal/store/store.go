@@ -215,6 +215,8 @@ func (s *Store) seedDefaults() error {
 	if err != nil {
 		return err
 	}
+	_, _ = s.DB.Exec(`UPDATE nodes SET agent_version=?, os=?, arch=?, status='online', updated_at=? WHERE id='local'`,
+		version.Version, runtime.GOOS, runtime.GOARCH, now)
 
 	// 3. Initial admin user
 	initPassPath := filepath.Join(s.DataDir, ".init_pass")

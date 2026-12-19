@@ -1027,10 +1027,13 @@ func (s *Server) handleListeningPorts(w http.ResponseWriter, r *http.Request) {
 }
 
 func fillLocalNodeIP(r *http.Request, n *nodehub.NodeInfo) {
-	if n.IsLocal && (n.PublicIP == "" || n.PublicIP == "127.0.0.1") {
-		reqHost := extractHost(r.Host)
-		if reqHost != "" && reqHost != "127.0.0.1" && reqHost != "localhost" {
-			n.PublicIP = reqHost
+	if n.IsLocal {
+		n.AgentVersion = version.Version
+		if n.PublicIP == "" || n.PublicIP == "127.0.0.1" {
+			reqHost := extractHost(r.Host)
+			if reqHost != "" && reqHost != "127.0.0.1" && reqHost != "localhost" {
+				n.PublicIP = reqHost
+			}
 		}
 	}
 }
