@@ -7,7 +7,7 @@
 - **核心运维（容器 / 网站 / 数据库 / 环境 / 文件 / 磁盘）**：
   - **容器**：Docker 生命周期、日志/Exec、命令解析一键 `docker run`、Compose 编排、镜像导出/导入、数据卷/自定义网络与内置应用模板。
   - **网站与证书**：Nginx/OpenResty vhost 自动补全与 `panel-extra/*.extra.conf`、`nginx -t` 回滚、实时日志、Cloudflare/DNSPod/阿里云 DNS 解析、DDNS 动态域名、`lego` ACME 自动签发与续签。
-  - **数据库**：PostgreSQL / MySQL / MariaDB / Redis 容器与原生 `systemd` 一键部署及可视化参数配置、SQLite 浏览器与带单遍只读校验的 SQL 控制台。
+  - **数据库**：PostgreSQL / MySQL / MariaDB / Redis 容器与原生 `systemd` 一键部署及可视化参数配置、SQLite 浏览器与带单遍只读校验的 SQL 控制台（修复容器版 PostgreSQL 建库 `psql -c` 事务块报错，改为 `stdin` 分句自动提交与幂等建用户）。
   - **文件与磁盘**：双栏文件拖拽互传、回收站、快照回滚、4 MiB 尾部只读预览、`chown`/`chmod`；**S.M.A.R.T. 物理磁盘健康检测**（绝对路径兜底查找 `smartctl`、NVMe `-d nvme` 控制器回退、`FAILED` 优先判断与磨损率解析、面板一键安装 `smartmontools`（`--no-install-recommends`））、NFS/SMB/Rclone 远程挂载与 `fstab` 管理。
 - **备份、迁移与工具箱**：
   - Local / S3 / WebDAV / 纯 Go SFTP v3 备份支持可选 AES-256-GCM 分块加密，保留策略严格按 `node_id` 隔离；目录恢复禁止 `/` 并采用隔离暂存复制；整机迁移包强制口令加密（`PNLMIG1` + Argon2id + AES-256-GCM `.pmig`），导入与恢复前自动校验 `PRAGMA user_version` 并生成 `backups/pre-restore-<ts>/` 备份。

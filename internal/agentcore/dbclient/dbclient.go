@@ -507,6 +507,19 @@ func validateDBIdent(name string) error {
 	return nil
 }
 
+func buildPostgresCreateDBSQL(dbName, dbUser, dbPass string) string {
+	tag := "$p" + vault.RandomHex(4) + "$"
+	for strings.Contains(dbPass, tag) || strings.Contains(dbUser, tag) {
+		tag = "$p" + vault.RandomHex(4) + "$"
+	}
+	uIdent := strings.ReplaceAll(dbUser, `"`, `""`)
+	dbIdent := strings.ReplaceAll(dbName, `"`, `""`)
+	uLit := sqlEscapeSingle(dbUser)
+	pwLit := sqlEscapeSingle(dbPass)
+	return fmt.Sprintf("DO %s\nBEGIN\n  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN\n    EXECUTE format('CREATE USER %%I WITH PASSWORD %%L', '%s', '%s');\n  END IF;\nEND\n%s;\nCREATE DATABASE \"%s\" OWNER \"%s\";\n",
+		tag, uLit, uLit, pwLit, tag, dbIdent, uIdent)
+}
+
 func (m *Manager) CreateDatabase(serverID, dbName, dbUser, dbPass string) (DBDatabaseItem, error) {
 	var eng, dm, host, admUser, admPwEnc, cid string
 	var port int
@@ -539,12 +552,10 @@ func (m *Manager) CreateDatabase(serverID, dbName, dbUser, dbPass string) (DBDat
 			pStr := strconv.Itoa(port)
 			switch eng {
 			case "postgresql":
-				sqlCmd := fmt.Sprintf(`CREATE USER "%s" WITH PASSWORD '%s'; CREATE DATABASE "%s" OWNER "%s";`,
-					strings.ReplaceAll(dbUser, `"`, `""`), sqlEscapeSingle(dbPass),
-					strings.ReplaceAll(dbName, `"`, `""`), strings.ReplaceAll(dbUser, `"`, `""`))
+				sqlCmd := buildPostgresCreateDBSQL(dbName, dbUser, dbPass)
 				cmd := exec.Command("psql", "-h", ch, "-p", pStr, "-U", admUser, "-v", "ON_ERROR_STOP=1")
 				cmd.Env = append(os.Environ(), "PGPASSWORD="+admPw)
-				cmd.Stdin = strings.NewReader(sqlCmd + "\n")
+				cmd.Stdin = strings.NewReader(sqlCmd)
 				if out, err := cmd.CombinedOutput(); err != nil {
 					return DBDatabaseItem{}, fmt.Errorf("psql create db: %s (%w)", string(out), err)
 				}
@@ -569,11 +580,11 @@ func (m *Manager) CreateDatabase(serverID, dbName, dbUser, dbPass string) (DBDat
 		} else {
 			switch eng {
 			case "postgresql":
-				sqlCmd := fmt.Sprintf(`CREATE USER "%s" WITH PASSWORD '%s'; CREATE DATABASE "%s" OWNER "%s";`,
-					strings.ReplaceAll(dbUser, `"`, `""`), sqlEscapeSingle(dbPass),
-					strings.ReplaceAll(dbName, `"`, `""`), strings.ReplaceAll(dbUser, `"`, `""`))
-				out, err := exec.Command("docker", "exec", "-e", "PGPASSWORD="+admPw, cname, "psql", "-U", admUser, "-v", "ON_ERROR_STOP=1", "-c", sqlCmd).CombinedOutput()
-				if err != nil {
+				sqlCmd := buildPostgresCreateDBSQL(dbName, dbUser, dbPass)
+				cmd := exec.Command("docker", "exec", "-i", "-e", "PGPASSWORD", cname, "psql", "-U", admUser, "-v", "ON_ERROR_STOP=1")
+				cmd.Env = append(os.Environ(), "PGPASSWORD="+admPw)
+				cmd.Stdin = strings.NewReader(sqlCmd)
+				if out, err := cmd.CombinedOutput(); err != nil {
 					return DBDatabaseItem{}, fmt.Errorf("psql create db: %s (%w)", string(out), err)
 				}
 			case "mysql", "mariadb":
