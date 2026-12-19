@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"panel/internal/agentcore/dbclient"
+	"panel/internal/agentcore/hostsys"
 	"panel/internal/auth"
 	"panel/internal/provider"
 	"panel/internal/store"
@@ -16,6 +17,9 @@ import (
 )
 
 func TestDatabasePasswordRevealAndCharset(t *testing.T) {
+	hostsys.ForceMock = true
+	defer func() { hostsys.ForceMock = false }()
+
 	t.Setenv("PANEL_INIT_PASS", "DbPwPass123!")
 	dir := t.TempDir()
 	v, err := vault.LoadOrInit(dir)
